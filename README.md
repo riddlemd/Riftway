@@ -24,7 +24,7 @@
 
 ---
 
-Riftway is a .NET desktop framework modelled on Electron®: desktop apps in C#, rendered by one Chromium (CEF) on every platform, with Blazor Hybrid
+Riftway is a .NET desktop framework modelled on Electron®. Desktop apps in C#, rendered by Chromium (CEF) for Windows, Mac, and Linux. It uses Blazor Hybrid
 as the default UI model and Electron's concepts (`app`, `BrowserWindow`, `webContents`, IPC, `protocol`) in idiomatic C#.
 The main process is your .NET app; there is no Node.js.
 
