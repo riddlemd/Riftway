@@ -39,8 +39,14 @@ General items: [todo.md](todo.md).
       `ThemeSource`, swipe, animation and transparency settings against `defaults`, Touch ID availability against `ioreg`,
       `askForMediaAccess` on a decided consent, distributed and local notifications); branch `system-preferences`
 - [ ] systemPreferences by hand: `promptTouchID` on a Touch ID Mac (success, cancel), `askForMediaAccess` on an undecided
-      consent (needs `NSCameraUsageDescription`/`NSMicrophoneUsageDescription` in the app's Info.plist),
+      consent (the bundle's default Info.plist carries Electron's usage strings; extend it with `RiftwayMacInfo`),
       `isTrustedAccessibilityClient(true)` showing the prompt
+- [ ] macOS bundle Info.plist/entitlements/icon items (DRIFT A48): the signing steps ran with ad-hoc signing only; sign and
+      verify once with a named Developer ID identity. A non-macOS publish of the bundle was only simulated, and publishing
+      an `osx-*` RID from Linux inside this repository fails when the repo's own `Directory.Build.targets` builds the macOS helper
+- [ ] Dev bundle (`dotnet build`, not publish) with `RiftwayMacBundleName` set by a file imported after Riftway.targets: the
+      build fails at codesign, as on the commit before this branch. `_RiftwayMacDevApp` and `RunCommand` are evaluated at
+      import; set the name in the project file, or compute them inside a target. A late name works on publish
 - [ ] Check on a MacBook that unplugging raises `OnBattery` and `IsOnBatteryPower()` flips (IOPMPowerSource interest
       notifications); and a real sleep and wake raises `Suspended`/`Resumed` once each
 - [ ] Run WindowTest `NativeImageAsync`'s macOS checks (branch `image-screen`): `createThumbnailFromPath` of a text file

@@ -66,6 +66,9 @@
     <RiftwayMacBundleId Condition="'$(RiftwayMacBundleId)' == ''">dev.riftway.$(AssemblyName.ToLowerInvariant())</RiftwayMacBundleId>
     <RiftwayMacBundleVersion Condition="'$(RiftwayMacBundleVersion)' == ''">$(Version)</RiftwayMacBundleVersion>
     <RiftwayMacBundleVersion Condition="'$(RiftwayMacBundleVersion)' == ''">1.0.0</RiftwayMacBundleVersion>
+    <!-- plutil, PlistBuddy and codesign exist on a macOS host only; a publish from elsewhere writes the default plists. -->
+    <_RiftwayMacTools>$([MSBuild]::IsOSPlatform('OSX'))</_RiftwayMacTools>
+    <_RiftwayMacPlistSh>$(MSBuildThisFileDirectory)Riftway.mac.plist.sh</_RiftwayMacPlistSh>
     <!-- On by default with Riftway.Runtime.osx-*, whose props set RiftwayCefFramework: on a Mac nothing else runs. -->
     <_RiftwayMacDevBundle Condition="$([MSBuild]::IsOSPlatform('OSX')) and ('$(RiftwayMacBundle)' == 'true' or ('$(RiftwayMacBundle)' != 'false' and '$(RiftwayCefFramework)' != ''))">true</_RiftwayMacDevBundle>
   </PropertyGroup>
@@ -79,7 +82,7 @@
   <!-- Not on a publish: RiftwayMacLayout lays the publish out instead. -->
   <Target Name="RiftwayMacDevBundle" AfterTargets="Build" Condition="'$(_RiftwayMacDevBundle)' == 'true' and '$(OutputType)' != 'Library' and '$(_IsPublishing)' != 'true'">
     <MSBuild Projects="$(MSBuildProjectFullPath)" Targets="_RiftwayMacBundle"
-             Properties="_RiftwayMacFiles=$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '$(OutDir)'));_RiftwayMacApp=$(_RiftwayMacDevApp);_RiftwayMacExclude=$(RiftwayMacBundleName).app;RiftwayCefFramework=$(RiftwayCefFramework);RiftwayMacHelper=$(RiftwayMacHelper);RiftwayMacSignIdentity=$(RiftwayMacSignIdentity);RiftwayMacNotaryProfile=$(RiftwayMacNotaryProfile);_IsPublishing=$(_IsPublishing)" />
+             Properties="_RiftwayMacFiles=$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '$(OutDir)'));_RiftwayMacApp=$(_RiftwayMacDevApp);_RiftwayMacExclude=$(RiftwayMacBundleName).app;RiftwayMacBundleName=$(RiftwayMacBundleName);RiftwayMacBundleId=$(RiftwayMacBundleId);RiftwayMacBundleVersion=$(RiftwayMacBundleVersion);RiftwayCefFramework=$(RiftwayCefFramework);RiftwayMacHelper=$(RiftwayMacHelper);RiftwayMacSignIdentity=$(RiftwayMacSignIdentity);RiftwayMacNotaryProfile=$(RiftwayMacNotaryProfile);_IsPublishing=$(_IsPublishing)" />
   </Target>
 
   <Target Name="RiftwayMacLayout" AfterTargets="Publish"
@@ -88,7 +91,7 @@
       <_RiftwayPublish>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '$(PublishDir)'))</_RiftwayPublish>
     </PropertyGroup>
     <MSBuild Projects="$(MSBuildProjectFullPath)" Targets="_RiftwayMacBundle"
-             Properties="_RiftwayMacFiles=$(_RiftwayPublish);_RiftwayMacApp=$(_RiftwayPublish)$(RiftwayMacBundleName).app;_RiftwayMacExclude=$(RiftwayMacBundleName).app;RiftwayCefFramework=$(RiftwayCefFramework);RiftwayMacHelper=$(RiftwayMacHelper);RiftwayMacSignIdentity=$(RiftwayMacSignIdentity);RiftwayMacNotaryProfile=$(RiftwayMacNotaryProfile);_IsPublishing=$(_IsPublishing)" />
+             Properties="_RiftwayMacFiles=$(_RiftwayPublish);_RiftwayMacApp=$(_RiftwayPublish)$(RiftwayMacBundleName).app;_RiftwayMacExclude=$(RiftwayMacBundleName).app;RiftwayMacBundleName=$(RiftwayMacBundleName);RiftwayMacBundleId=$(RiftwayMacBundleId);RiftwayMacBundleVersion=$(RiftwayMacBundleVersion);RiftwayCefFramework=$(RiftwayCefFramework);RiftwayMacHelper=$(RiftwayMacHelper);RiftwayMacSignIdentity=$(RiftwayMacSignIdentity);RiftwayMacNotaryProfile=$(RiftwayMacNotaryProfile);_IsPublishing=$(_IsPublishing)" />
   </Target>
 
   <!-- One helper app per Chromium process type; static, so _RiftwayMacSign (a CallTarget) sees them too. -->
@@ -100,11 +103,40 @@
     <_RiftwayMacHelperSuffix Include="renderer" Suffix=" (Renderer)" Id=".renderer" />
   </ItemGroup>
 
-  <Target Name="_RiftwayMacBundle">
+  <!-- Built when the targets run, not when this file is imported: a consumer's later-imported file may still set RiftwayMacBundleName.
+       Paths and names reach every Exec as variables, so a $, quote or backtick in them is never parsed by sh. -->
+  <Target Name="_RiftwayMacEnv">
+    <PropertyGroup>
+      <_RiftwayEnv>RIFTWAY_APP=$(_RiftwayMacApp);RIFTWAY_NAME=$(RiftwayMacBundleName);RIFTWAY_ASM=$(AssemblyName);RIFTWAY_FILES=$(_RiftwayMacFiles);RIFTWAY_EXCLUDE=$(_RiftwayMacExclude);RIFTWAY_CEF=$(RiftwayCefFramework);RIFTWAY_SH=$(_RiftwayMacPlistSh);RIFTWAY_IDENT=$(RiftwayMacSignIdentity);RIFTWAY_PROFILE=$(RiftwayMacNotaryProfile)</_RiftwayEnv>
+    </PropertyGroup>
+  </Target>
+
+  <Target Name="_RiftwayMacBundle" DependsOnTargets="_RiftwayMacEnv">
     <Error Condition="'$(RiftwayCefFramework)' == '' or !Exists('$(RiftwayCefFramework)/Chromium Embedded Framework')"
            Text="No CEF framework for the macOS bundle: add a PackageReference to Riftway.Runtime.osx-arm64 (or osx-x64), or set RiftwayCefFramework to a 'Chromium Embedded Framework.framework'." />
     <Error Condition="'$(RiftwayMacHelper)' == '' or !Exists('$(RiftwayMacHelper)')"
            Text="No helper executable for the macOS bundle: add a PackageReference to Riftway.Runtime.osx-*, or set RiftwayMacHelper to a published Riftway.Subprocess." />
+    <ItemGroup>
+      <_RiftwayIcon Include="$(RiftwayMacIcon)" />
+    </ItemGroup>
+    <PropertyGroup>
+      <_RiftwayIconName>@(_RiftwayIcon->'%(Filename)%(Extension)')</_RiftwayIconName>
+      <_RiftwayIconExt>@(_RiftwayIcon->'%(Extension)')</_RiftwayIconExt>
+    </PropertyGroup>
+    <Error Condition="'$(RiftwayMacExtendInfo)' != '' and !Exists('$(RiftwayMacExtendInfo)')" Text="RiftwayMacExtendInfo file not found: $(RiftwayMacExtendInfo)" />
+    <Error Condition="'$(RiftwayMacExtendHelperInfo)' != '' and !Exists('$(RiftwayMacExtendHelperInfo)')" Text="RiftwayMacExtendHelperInfo file not found: $(RiftwayMacExtendHelperInfo)" />
+    <Error Condition="'$(RiftwayMacIcon)' != '' and !Exists('$(RiftwayMacIcon)')" Text="RiftwayMacIcon file not found: $(RiftwayMacIcon)" />
+    <Error Condition="'$(RiftwayMacIcon)' != '' and '$(_RiftwayIconExt)' != '.icns'" Text="RiftwayMacIcon must be an .icns file: $(RiftwayMacIcon)" />
+    <Error Condition="'%(RiftwayMacInfo.Type)' != '' and '%(RiftwayMacInfo.Type)' != 'string' and '%(RiftwayMacInfo.Type)' != 'bool' and '%(RiftwayMacInfo.Type)' != 'integer' and '%(RiftwayMacInfo.Type)' != 'raw'"
+           Text="RiftwayMacInfo item '%(RiftwayMacInfo.Identity)': Type '%(RiftwayMacInfo.Type)' must be string, bool, integer or raw." />
+    <Error Condition="'%(RiftwayMacHelperInfo.Type)' != '' and '%(RiftwayMacHelperInfo.Type)' != 'string' and '%(RiftwayMacHelperInfo.Type)' != 'bool' and '%(RiftwayMacHelperInfo.Type)' != 'integer' and '%(RiftwayMacHelperInfo.Type)' != 'raw'"
+           Text="RiftwayMacHelperInfo item '%(RiftwayMacHelperInfo.Identity)': Type '%(RiftwayMacHelperInfo.Type)' must be string, bool, integer or raw." />
+    <Error Condition="'%(RiftwayMacEntitlement.Type)' != '' and '%(RiftwayMacEntitlement.Type)' != 'string' and '%(RiftwayMacEntitlement.Type)' != 'bool' and '%(RiftwayMacEntitlement.Type)' != 'integer' and '%(RiftwayMacEntitlement.Type)' != 'raw'"
+           Text="RiftwayMacEntitlement item '%(RiftwayMacEntitlement.Identity)': Type '%(RiftwayMacEntitlement.Type)' must be string, bool, integer or raw." />
+    <Error Condition="'%(RiftwayMacHelperEntitlement.Type)' != '' and '%(RiftwayMacHelperEntitlement.Type)' != 'string' and '%(RiftwayMacHelperEntitlement.Type)' != 'bool' and '%(RiftwayMacHelperEntitlement.Type)' != 'integer' and '%(RiftwayMacHelperEntitlement.Type)' != 'raw'"
+           Text="RiftwayMacHelperEntitlement item '%(RiftwayMacHelperEntitlement.Identity)': Type '%(RiftwayMacHelperEntitlement.Type)' must be string, bool, integer or raw." />
+    <Warning Condition="'$(_RiftwayMacTools)' != 'true' and ('@(RiftwayMacInfo)' != '' or '@(RiftwayMacHelperInfo)' != '' or '@(RiftwayMacEntitlement)' != '' or '@(RiftwayMacHelperEntitlement)' != '' or '$(RiftwayMacExtendInfo)' != '' or '$(RiftwayMacExtendHelperInfo)' != '' or '$(RiftwayMacIcon)' != '')"
+             Text="RiftwayMacInfo, RiftwayMacHelperInfo, RiftwayMacExtendInfo, RiftwayMacExtendHelperInfo, RiftwayMacEntitlement, RiftwayMacHelperEntitlement and RiftwayMacIcon need a macOS host (plutil, PlistBuddy, codesign); this build ignores them." />
     <PropertyGroup>
       <_RiftwayPlistHead>&lt;?xml version="1.0" encoding="UTF-8"?&gt;
 &lt;!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"&gt;
@@ -117,27 +149,77 @@
   &lt;key&gt;LSMinimumSystemVersion&lt;/key&gt;&lt;string&gt;12.0&lt;/string&gt;
   &lt;key&gt;NSHighResolutionCapable&lt;/key&gt;&lt;true/&gt;
   &lt;key&gt;NSSupportsAutomaticGraphicsSwitching&lt;/key&gt;&lt;true/&gt;</_RiftwayPlistHead>
+      <!-- Electron's own defaults: without a usage string macOS kills the app on first mic/camera/Bluetooth access. -->
+      <_RiftwayPlistUsage>  &lt;key&gt;NSMicrophoneUsageDescription&lt;/key&gt;&lt;string&gt;This app needs access to the microphone&lt;/string&gt;
+  &lt;key&gt;NSCameraUsageDescription&lt;/key&gt;&lt;string&gt;This app needs access to the camera&lt;/string&gt;
+  &lt;key&gt;NSAudioCaptureUsageDescription&lt;/key&gt;&lt;string&gt;This app needs access to audio capture&lt;/string&gt;
+  &lt;key&gt;NSBluetoothAlwaysUsageDescription&lt;/key&gt;&lt;string&gt;This app needs access to Bluetooth&lt;/string&gt;
+  &lt;key&gt;NSBluetoothPeripheralUsageDescription&lt;/key&gt;&lt;string&gt;This app needs access to Bluetooth&lt;/string&gt;</_RiftwayPlistUsage>
+      <_RiftwayMacWork>$(IntermediateOutputPath)riftway-mac/</_RiftwayMacWork>
       <_RiftwayPlistTail>&lt;/dict&gt;
 &lt;/plist&gt;</_RiftwayPlistTail>
     </PropertyGroup>
 
+    <!-- Items become data lines (flag, key, value; see Riftway.mac.plist.sh), so no value is ever parsed by a shell or a property function. -->
+    <ItemGroup Condition="'$(_RiftwayMacTools)' == 'true'">
+      <_RiftwayInfoOp Include="@(RiftwayMacInfo)"><Type>%(RiftwayMacInfo.Type)</Type><Value>%(RiftwayMacInfo.Value)</Value><Flag>-string</Flag></_RiftwayInfoOp>
+      <_RiftwayInfoOp Condition="'%(Type)' == 'bool'"><Flag>-bool</Flag></_RiftwayInfoOp>
+      <_RiftwayInfoOp Condition="'%(Type)' == 'integer'"><Flag>-integer</Flag></_RiftwayInfoOp>
+      <_RiftwayInfoOp Condition="'%(Type)' == 'raw'"><Flag>-xml</Flag></_RiftwayInfoOp>
+      <_RiftwayHelperInfoOp Include="@(RiftwayMacHelperInfo)"><Type>%(RiftwayMacHelperInfo.Type)</Type><Value>%(RiftwayMacHelperInfo.Value)</Value><Flag>-string</Flag></_RiftwayHelperInfoOp>
+      <_RiftwayHelperInfoOp Condition="'%(Type)' == 'bool'"><Flag>-bool</Flag></_RiftwayHelperInfoOp>
+      <_RiftwayHelperInfoOp Condition="'%(Type)' == 'integer'"><Flag>-integer</Flag></_RiftwayHelperInfoOp>
+      <_RiftwayHelperInfoOp Condition="'%(Type)' == 'raw'"><Flag>-xml</Flag></_RiftwayHelperInfoOp>
+      <!-- An entitlement without a Value is boolean true; with a Value and no Type it is a string. -->
+      <_RiftwayEntOp Include="@(RiftwayMacEntitlement)"><Type>%(RiftwayMacEntitlement.Type)</Type><Value>%(RiftwayMacEntitlement.Value)</Value></_RiftwayEntOp>
+      <_RiftwayEntOp Condition="'%(Value)' == '' and ('%(Type)' == '' or '%(Type)' == 'bool')"><Type>bool</Type><Value>true</Value></_RiftwayEntOp>
+      <_RiftwayEntOp Condition="'%(Type)' == ''"><Type>string</Type></_RiftwayEntOp>
+      <_RiftwayEntOp><Flag>-%(Type)</Flag></_RiftwayEntOp>
+      <_RiftwayEntOp Condition="'%(Type)' == 'raw'"><Flag>-xml</Flag></_RiftwayEntOp>
+      <_RiftwayHelperEntOp Include="@(RiftwayMacHelperEntitlement)"><Type>%(RiftwayMacHelperEntitlement.Type)</Type><Value>%(RiftwayMacHelperEntitlement.Value)</Value></_RiftwayHelperEntOp>
+      <_RiftwayHelperEntOp Condition="'%(Value)' == '' and ('%(Type)' == '' or '%(Type)' == 'bool')"><Type>bool</Type><Value>true</Value></_RiftwayHelperEntOp>
+      <_RiftwayHelperEntOp Condition="'%(Type)' == ''"><Type>string</Type></_RiftwayHelperEntOp>
+      <_RiftwayHelperEntOp><Flag>-%(Type)</Flag></_RiftwayHelperEntOp>
+      <_RiftwayHelperEntOp Condition="'%(Type)' == 'raw'"><Flag>-xml</Flag></_RiftwayHelperEntOp>
+    </ItemGroup>
+    <MakeDir Directories="$(_RiftwayMacWork)" />
+    <WriteLinesToFile Condition="'$(_RiftwayMacTools)' == 'true'" File="$(_RiftwayMacWork)main.info.ops" Overwrite="true" Lines="@(_RiftwayInfoOp->'%(Flag)%09k%(Identity)%09v%(Value)%09.')" />
+    <WriteLinesToFile Condition="'$(_RiftwayMacTools)' == 'true'" File="$(_RiftwayMacWork)helper.info.ops" Overwrite="true" Lines="@(_RiftwayHelperInfoOp->'%(Flag)%09k%(Identity)%09v%(Value)%09.')" />
+    <WriteLinesToFile Condition="'$(_RiftwayMacTools)' == 'true'" File="$(_RiftwayMacWork)main.ent.ops" Overwrite="true" Lines="@(_RiftwayEntOp->'%(Flag)%09k%(Identity)%09v%(Value)%09.')" />
+    <WriteLinesToFile Condition="'$(_RiftwayMacTools)' == 'true'" File="$(_RiftwayMacWork)helper.ent.ops" Overwrite="true" Lines="@(_RiftwayHelperEntOp->'%(Flag)%09k%(Identity)%09v%(Value)%09.')" />
+    <!-- Bad values fail here, before the bundle is touched. -->
+    <Exec Condition="'$(_RiftwayMacTools)' == 'true'" EnvironmentVariables="$(_RiftwayEnv);RIFTWAY_OPS=$(_RiftwayMacWork)main.info.ops;RIFTWAY_ITEM=RiftwayMacInfo" Command="sh &quot;$RIFTWAY_SH&quot; check" />
+    <Exec Condition="'$(_RiftwayMacTools)' == 'true'" EnvironmentVariables="$(_RiftwayEnv);RIFTWAY_OPS=$(_RiftwayMacWork)helper.info.ops;RIFTWAY_ITEM=RiftwayMacHelperInfo" Command="sh &quot;$RIFTWAY_SH&quot; check" />
+    <Exec Condition="'$(_RiftwayMacTools)' == 'true'" EnvironmentVariables="$(_RiftwayEnv);RIFTWAY_OPS=$(_RiftwayMacWork)main.ent.ops;RIFTWAY_ITEM=RiftwayMacEntitlement" Command="sh &quot;$RIFTWAY_SH&quot; check" />
+    <Exec Condition="'$(_RiftwayMacTools)' == 'true'" EnvironmentVariables="$(_RiftwayEnv);RIFTWAY_OPS=$(_RiftwayMacWork)helper.ent.ops;RIFTWAY_ITEM=RiftwayMacHelperEntitlement" Command="sh &quot;$RIFTWAY_SH&quot; check" />
+
     <!-- rsync, not Copy: a publish has thousands of files, and the framework is cloned (cp -c) instead of copied. -->
     <MakeDir Directories="$(_RiftwayMacApp)/Contents/MacOS;$(_RiftwayMacApp)/Contents/Frameworks;$(_RiftwayMacApp)/Contents/Resources" />
-    <Exec Command="rsync -a --delete --exclude &quot;/$(_RiftwayMacExclude)&quot; &quot;$(_RiftwayMacFiles)&quot; &quot;$(_RiftwayMacApp)/Contents/MacOS/&quot;" />
+    <Exec EnvironmentVariables="$(_RiftwayEnv)" Command="rsync -a --delete --exclude &quot;/$RIFTWAY_EXCLUDE&quot; &quot;$RIFTWAY_FILES&quot; &quot;$RIFTWAY_APP/Contents/MacOS/&quot;" />
     <!-- Chromium finds its helpers by the executable's name ("<exe> Helper (<type>).app"), so the executable is named
          for the bundle, as Electron's is for the product. The .NET host finds its app by the name built into it. -->
     <Exec Condition="'$(RiftwayMacBundleName)' != '$(AssemblyName)'"
-          Command="mv -f &quot;$(_RiftwayMacApp)/Contents/MacOS/$(AssemblyName)&quot; &quot;$(_RiftwayMacApp)/Contents/MacOS/$(RiftwayMacBundleName)&quot;" />
+          EnvironmentVariables="$(_RiftwayEnv)" Command="mv -f &quot;$RIFTWAY_APP/Contents/MacOS/$RIFTWAY_ASM&quot; &quot;$RIFTWAY_APP/Contents/MacOS/$RIFTWAY_NAME&quot;" />
     <Exec Condition="!Exists('$(_RiftwayMacApp)/Contents/Frameworks/Chromium Embedded Framework.framework/Chromium Embedded Framework')"
-          Command="cp -c -R &quot;$(RiftwayCefFramework)&quot; &quot;$(_RiftwayMacApp)/Contents/Frameworks/&quot; || cp -R &quot;$(RiftwayCefFramework)&quot; &quot;$(_RiftwayMacApp)/Contents/Frameworks/&quot;" />
-    <WriteLinesToFile File="$(_RiftwayMacApp)/Contents/Info.plist" Overwrite="true" WriteOnlyWhenDifferent="true"
-                      Lines="$(_RiftwayPlistHead);  &lt;key&gt;CFBundleExecutable&lt;/key&gt;&lt;string&gt;$(RiftwayMacBundleName)&lt;/string&gt;;  &lt;key&gt;CFBundleIdentifier&lt;/key&gt;&lt;string&gt;$(RiftwayMacBundleId)&lt;/string&gt;;  &lt;key&gt;CFBundleName&lt;/key&gt;&lt;string&gt;$(RiftwayMacBundleName)&lt;/string&gt;;$(_RiftwayPlistTail)" />
+          EnvironmentVariables="$(_RiftwayEnv)" Command="cp -c -R &quot;$RIFTWAY_CEF&quot; &quot;$RIFTWAY_APP/Contents/Frameworks/&quot; || cp -R &quot;$RIFTWAY_CEF&quot; &quot;$RIFTWAY_APP/Contents/Frameworks/&quot;" />
+    <Copy Condition="'$(_RiftwayMacTools)' == 'true' and '$(RiftwayMacIcon)' != ''" SourceFiles="$(RiftwayMacIcon)" DestinationFolder="$(_RiftwayMacApp)/Contents/Resources" SkipUnchangedFiles="true" />
+    <WriteLinesToFile File="$(_RiftwayMacWork)main.base.plist" Overwrite="true" WriteOnlyWhenDifferent="true"
+                      Lines="$(_RiftwayPlistHead);$(_RiftwayPlistUsage);  &lt;key&gt;CFBundleExecutable&lt;/key&gt;&lt;string&gt;$(RiftwayMacBundleName)&lt;/string&gt;;  &lt;key&gt;CFBundleIdentifier&lt;/key&gt;&lt;string&gt;$(RiftwayMacBundleId)&lt;/string&gt;;  &lt;key&gt;CFBundleName&lt;/key&gt;&lt;string&gt;$(RiftwayMacBundleName)&lt;/string&gt;;$(_RiftwayPlistTail)" />
+    <!-- Precedence: items, then the extend file, then the defaults. PlistBuddy's Merge skips keys already present, so the
+         extend file is the base and the defaults merge under it. Without plutil (non-macOS) the defaults are the plist. -->
+    <Exec Condition="'$(_RiftwayMacTools)' == 'true'" WorkingDirectory="$(MSBuildProjectDirectory)" EnvironmentVariables="$(_RiftwayEnv);RIFTWAY_WORK=$(_RiftwayMacWork);RIFTWAY_STEM=main;RIFTWAY_EXT=$(RiftwayMacExtendInfo);RIFTWAY_OPS=$(_RiftwayMacWork)main.info.ops;RIFTWAY_ITEM=RiftwayMacInfo;RIFTWAY_DEST=$(_RiftwayMacApp)/Contents/Info.plist;RIFTWAY_ICON=$(_RiftwayIconName)"
+          Command="sh &quot;$RIFTWAY_SH&quot; plist" />
+    <Copy Condition="'$(_RiftwayMacTools)' != 'true'" SourceFiles="$(_RiftwayMacWork)main.base.plist" DestinationFiles="$(_RiftwayMacApp)/Contents/Info.plist" SkipUnchangedFiles="true" />
     <!-- The helpers, "<exe> Helper (<type>).app" in Contents/Frameworks. -->
     <MakeDir Directories="@(_RiftwayMacHelperSuffix->'$(_RiftwayMacApp)/Contents/Frameworks/$(RiftwayMacBundleName) Helper%(Suffix).app/Contents/MacOS')" />
     <Copy SourceFiles="$(RiftwayMacHelper)" DestinationFiles="$(_RiftwayMacApp)/Contents/Frameworks/$(RiftwayMacBundleName) Helper%(_RiftwayMacHelperSuffix.Suffix).app/Contents/MacOS/$(RiftwayMacBundleName) Helper%(_RiftwayMacHelperSuffix.Suffix)" SkipUnchangedFiles="true" />
-    <Exec Command="chmod +x &quot;$(_RiftwayMacApp)/Contents/Frameworks/$(RiftwayMacBundleName) Helper&quot;*.app/Contents/MacOS/*" />
-    <WriteLinesToFile File="$(_RiftwayMacApp)/Contents/Frameworks/$(RiftwayMacBundleName) Helper%(_RiftwayMacHelperSuffix.Suffix).app/Contents/Info.plist" Overwrite="true" WriteOnlyWhenDifferent="true"
+    <Exec EnvironmentVariables="$(_RiftwayEnv)" Command="chmod +x &quot;$RIFTWAY_APP/Contents/Frameworks/$RIFTWAY_NAME Helper&quot;*.app/Contents/MacOS/*" />
+    <WriteLinesToFile File="$(_RiftwayMacWork)helper-%(_RiftwayMacHelperSuffix.Identity).base.plist" Overwrite="true" WriteOnlyWhenDifferent="true"
                       Lines="$(_RiftwayPlistHead);  &lt;key&gt;CFBundleExecutable&lt;/key&gt;&lt;string&gt;$(RiftwayMacBundleName) Helper%(_RiftwayMacHelperSuffix.Suffix)&lt;/string&gt;;  &lt;key&gt;CFBundleIdentifier&lt;/key&gt;&lt;string&gt;$(RiftwayMacBundleId).helper%(_RiftwayMacHelperSuffix.Id)&lt;/string&gt;;  &lt;key&gt;CFBundleName&lt;/key&gt;&lt;string&gt;$(RiftwayMacBundleName) Helper%(_RiftwayMacHelperSuffix.Suffix)&lt;/string&gt;;  &lt;key&gt;LSUIElement&lt;/key&gt;&lt;string&gt;1&lt;/string&gt;;  &lt;key&gt;LSEnvironment&lt;/key&gt;&lt;dict&gt;&lt;key&gt;MallocNanoZone&lt;/key&gt;&lt;string&gt;0&lt;/string&gt;&lt;/dict&gt;;$(_RiftwayPlistTail)" />
+    <Exec Condition="'$(_RiftwayMacTools)' == 'true'" WorkingDirectory="$(MSBuildProjectDirectory)"
+          EnvironmentVariables="$(_RiftwayEnv);RIFTWAY_WORK=$(_RiftwayMacWork);RIFTWAY_STEM=helper-%(_RiftwayMacHelperSuffix.Identity);RIFTWAY_ICON=;RIFTWAY_EXT=$(RiftwayMacExtendHelperInfo);RIFTWAY_OPS=$(_RiftwayMacWork)helper.info.ops;RIFTWAY_ITEM=RiftwayMacHelperInfo;RIFTWAY_DEST=$(_RiftwayMacApp)/Contents/Frameworks/$(RiftwayMacBundleName) Helper%(_RiftwayMacHelperSuffix.Suffix).app/Contents/Info.plist"
+          Command="sh &quot;$RIFTWAY_SH&quot; plist" />
+    <Copy Condition="'$(_RiftwayMacTools)' != 'true'" SourceFiles="$(_RiftwayMacWork)helper-%(_RiftwayMacHelperSuffix.Identity).base.plist" DestinationFiles="$(_RiftwayMacApp)/Contents/Frameworks/$(RiftwayMacBundleName) Helper%(_RiftwayMacHelperSuffix.Suffix).app/Contents/Info.plist" SkipUnchangedFiles="true" />
     <Message Importance="high" Text="$(MSBuildProjectName) -> $(_RiftwayMacApp)" />
     <CallTarget Targets="_RiftwayMacSign" Condition="'$(RiftwayMacSignIdentity)' != ''" />
   </Target>
@@ -145,37 +227,64 @@
   <!-- RiftwayMacSignIdentity: a "Developer ID Application: ..." identity, or "-" to sign ad hoc (runs on this Mac only).
        Signs inside out with the hardened runtime, as notarisation needs: every Mach-O in Contents/MacOS (the .NET
        host and runtime), the framework's libraries and the framework, each helper app, then the app.
-       RiftwayMacEntitlements and RiftwayMacHelperEntitlements replace the default entitlements. -->
-  <Target Name="_RiftwayMacSign">
+       RiftwayMacEntitlements and RiftwayMacHelperEntitlements replace the default entitlements wholesale. -->
+  <Target Name="_RiftwayMacSign" DependsOnTargets="_RiftwayMacEnv">
     <PropertyGroup>
-      <RiftwayMacEntitlements Condition="'$(RiftwayMacEntitlements)' == ''">$(MSBuildThisFileDirectory)Riftway.mac.entitlements</RiftwayMacEntitlements>
-      <RiftwayMacHelperEntitlements Condition="'$(RiftwayMacHelperEntitlements)' == ''">$(MSBuildThisFileDirectory)Riftway.mac.helper.entitlements</RiftwayMacHelperEntitlements>
-      <_RiftwaySign>codesign --force --timestamp --options runtime --sign &quot;$(RiftwayMacSignIdentity)&quot;</_RiftwaySign>
-      <_RiftwaySign Condition="'$(RiftwayMacSignIdentity)' == '-'">codesign --force --options runtime --sign -</_RiftwaySign>
+      <_RiftwayMacWork>$(IntermediateOutputPath)riftway-mac/</_RiftwayMacWork>
+      <_RiftwayAutoEnt>true</_RiftwayAutoEnt>
+      <_RiftwayAutoEnt Condition="'$(RiftwayMacAutoEntitlements)' == 'false'">false</_RiftwayAutoEnt>
+      <_RiftwayEntMain>$(RiftwayMacEntitlements)</_RiftwayEntMain>
+      <_RiftwayEntHelper>$(RiftwayMacHelperEntitlements)</_RiftwayEntHelper>
+      <_RiftwayEntHelperPlain>$(RiftwayMacHelperEntitlements)</_RiftwayEntHelperPlain>
+      <_RiftwayEntMainGen Condition="'$(RiftwayMacEntitlements)' == '' and '$(_RiftwayMacTools)' == 'true'">true</_RiftwayEntMainGen>
+      <_RiftwayEntHelperGen Condition="'$(RiftwayMacHelperEntitlements)' == '' and '$(_RiftwayMacTools)' == 'true'">true</_RiftwayEntHelperGen>
+      <_RiftwayEntMain Condition="'$(_RiftwayEntMainGen)' == 'true'">$(_RiftwayMacWork)main.entitlements</_RiftwayEntMain>
+      <_RiftwayEntHelper Condition="'$(_RiftwayEntHelperGen)' == 'true'">$(_RiftwayMacWork)helper.entitlements</_RiftwayEntHelper>
+      <_RiftwayEntHelperPlain Condition="'$(_RiftwayEntHelperGen)' == 'true'">$(_RiftwayMacWork)helper-main.entitlements</_RiftwayEntHelperPlain>
+      <_RiftwayEntMain Condition="'$(_RiftwayEntMain)' == ''">$(MSBuildThisFileDirectory)Riftway.mac.entitlements</_RiftwayEntMain>
+      <_RiftwayEntHelper Condition="'$(_RiftwayEntHelper)' == ''">$(MSBuildThisFileDirectory)Riftway.mac.helper.entitlements</_RiftwayEntHelper>
+      <_RiftwayEntHelperPlain Condition="'$(_RiftwayEntHelperPlain)' == ''">$(MSBuildThisFileDirectory)Riftway.mac.helper.entitlements</_RiftwayEntHelperPlain>
+      <_RiftwaySign>codesign --force --timestamp --options runtime --sign &quot;$RIFTWAY_IDENT&quot;</_RiftwaySign>
+      <_RiftwaySign Condition="'$(RiftwayMacSignIdentity)' == '-'">codesign --force --options runtime --sign &quot;$RIFTWAY_IDENT&quot;</_RiftwaySign>
       <_RiftwayFw>$(_RiftwayMacApp)/Contents/Frameworks/Chromium Embedded Framework.framework</_RiftwayFw>
+      <_RiftwaySignEnv>$(_RiftwayEnv);RIFTWAY_FW=$(_RiftwayFw)</_RiftwaySignEnv>
     </PropertyGroup>
+    <Warning Condition="'$(RiftwayMacEntitlements)' != '' and '@(RiftwayMacEntitlement)' != ''" Text="RiftwayMacEntitlement items are ignored: RiftwayMacEntitlements names an explicit file, which is used as is." />
+    <Warning Condition="'$(RiftwayMacHelperEntitlements)' != '' and '@(RiftwayMacHelperEntitlement)' != ''" Text="RiftwayMacHelperEntitlement items are ignored: RiftwayMacHelperEntitlements names an explicit file, which is used as is." />
+    <!-- Without the audio-input/camera entitlement, capture under the hardened runtime fails silently (TCC never prompts).
+         Electron's signer gives them to the app and the plain helper only, so only those two files carry them. -->
+    <Exec Condition="'$(_RiftwayEntMainGen)' == 'true'" WorkingDirectory="$(MSBuildProjectDirectory)"
+          EnvironmentVariables="$(_RiftwayEnv);RIFTWAY_TEMPLATE=$(MSBuildThisFileDirectory)Riftway.mac.entitlements;RIFTWAY_OUT=$(_RiftwayEntMain);RIFTWAY_APP_PLIST=$(_RiftwayMacApp)/Contents/Info.plist;RIFTWAY_OPS=$(_RiftwayMacWork)main.ent.ops;RIFTWAY_ITEM=RiftwayMacEntitlement"
+          Command="sh &quot;$RIFTWAY_SH&quot; ent $(_RiftwayAutoEnt) true" />
+    <Exec Condition="'$(_RiftwayEntHelperGen)' == 'true'" WorkingDirectory="$(MSBuildProjectDirectory)"
+          EnvironmentVariables="$(_RiftwayEnv);RIFTWAY_TEMPLATE=$(MSBuildThisFileDirectory)Riftway.mac.helper.entitlements;RIFTWAY_OUT=$(_RiftwayEntHelper);RIFTWAY_APP_PLIST=$(_RiftwayMacApp)/Contents/Info.plist;RIFTWAY_OPS=$(_RiftwayMacWork)helper.ent.ops;RIFTWAY_ITEM=RiftwayMacHelperEntitlement"
+          Command="sh &quot;$RIFTWAY_SH&quot; ent $(_RiftwayAutoEnt) false" />
+    <Exec Condition="'$(_RiftwayEntHelperGen)' == 'true'" WorkingDirectory="$(MSBuildProjectDirectory)"
+          EnvironmentVariables="$(_RiftwayEnv);RIFTWAY_TEMPLATE=$(MSBuildThisFileDirectory)Riftway.mac.helper.entitlements;RIFTWAY_OUT=$(_RiftwayEntHelperPlain);RIFTWAY_APP_PLIST=$(_RiftwayMacApp)/Contents/Info.plist;RIFTWAY_OPS=$(_RiftwayMacWork)helper.ent.ops;RIFTWAY_ITEM=RiftwayMacHelperEntitlement"
+          Command="sh &quot;$RIFTWAY_SH&quot; ent $(_RiftwayAutoEnt) true" />
     <!-- codesign seals everything in Contents/MacOS as code, managed assemblies and JSON too (their signatures go in
          extended attributes, which a DMG or ditto keeps). The app's own executable is signed with the bundle. -->
-    <Exec Command="cd &quot;$(_RiftwayMacApp)/Contents/MacOS&quot; &amp;&amp; find . -type f ! -path &quot;./$(RiftwayMacBundleName)&quot; -print0 | xargs -0 -n 200 $(_RiftwaySign)" />
-    <Exec Command="for f in &quot;$(_RiftwayFw)/Libraries/&quot;*.dylib; do $(_RiftwaySign) &quot;$f&quot; || exit 1; done" />
-    <Exec Command="$(_RiftwaySign) &quot;$(_RiftwayFw)&quot;" />
-    <Exec Command="$(_RiftwaySign) --entitlements &quot;$(RiftwayMacHelperEntitlements)&quot; &quot;$(_RiftwayMacApp)/Contents/Frameworks/$(RiftwayMacBundleName) Helper%(_RiftwayMacHelperSuffix.Suffix).app&quot;" />
-    <Exec Command="$(_RiftwaySign) --entitlements &quot;$(RiftwayMacEntitlements)&quot; &quot;$(_RiftwayMacApp)&quot;" />
-    <Exec Command="codesign --verify --strict --deep &quot;$(_RiftwayMacApp)&quot;" />
+    <Exec EnvironmentVariables="$(_RiftwaySignEnv)" Command="cd &quot;$RIFTWAY_APP/Contents/MacOS&quot; &amp;&amp; find . -type f ! -path &quot;./$RIFTWAY_NAME&quot; -print0 | xargs -0 -n 200 $(_RiftwaySign)" />
+    <Exec EnvironmentVariables="$(_RiftwaySignEnv)" Command="for f in &quot;$RIFTWAY_FW/Libraries/&quot;*.dylib; do $(_RiftwaySign) &quot;$f&quot; || exit 1; done" />
+    <Exec EnvironmentVariables="$(_RiftwaySignEnv)" Command="$(_RiftwaySign) &quot;$RIFTWAY_FW&quot;" />
+    <Exec Condition="'%(_RiftwayMacHelperSuffix.Suffix)' != ''" EnvironmentVariables="$(_RiftwayEnv);RIFTWAY_ENT=$(_RiftwayEntHelper);RIFTWAY_HSUFFIX=%(_RiftwayMacHelperSuffix.Suffix)" Command="$(_RiftwaySign) --entitlements &quot;$RIFTWAY_ENT&quot; &quot;$RIFTWAY_APP/Contents/Frameworks/$RIFTWAY_NAME Helper$RIFTWAY_HSUFFIX.app&quot;" />
+    <Exec EnvironmentVariables="$(_RiftwayEnv);RIFTWAY_ENT=$(_RiftwayEntHelperPlain)" Command="$(_RiftwaySign) --entitlements &quot;$RIFTWAY_ENT&quot; &quot;$RIFTWAY_APP/Contents/Frameworks/$RIFTWAY_NAME Helper.app&quot;" />
+    <Exec EnvironmentVariables="$(_RiftwayEnv);RIFTWAY_ENT=$(_RiftwayEntMain)" Command="$(_RiftwaySign) --entitlements &quot;$RIFTWAY_ENT&quot; &quot;$RIFTWAY_APP&quot;" />
+    <Exec EnvironmentVariables="$(_RiftwayEnv)" Command="codesign --verify --strict --deep &quot;$RIFTWAY_APP&quot;" />
     <Message Importance="high" Text="$(MSBuildProjectName) -> $(_RiftwayMacApp) (signed: $(RiftwayMacSignIdentity))" />
     <CallTarget Targets="_RiftwayMacNotarize" Condition="'$(RiftwayMacNotaryProfile)' != '' and '$(_IsPublishing)' == 'true'" />
   </Target>
 
   <!-- RiftwayMacNotaryProfile: a notarytool keychain profile (xcrun notarytool store-credentials <profile> ...). After a
        Developer ID signature, a publish sends the app to Apple's notary service, waits, and staples the ticket. -->
-  <Target Name="_RiftwayMacNotarize">
+  <Target Name="_RiftwayMacNotarize" DependsOnTargets="_RiftwayMacEnv">
     <Error Condition="'$(RiftwayMacSignIdentity)' == '-'" Text="Notarisation needs a Developer ID signature, not an ad-hoc one." />
     <PropertyGroup>
       <_RiftwayNotaryZip>$(IntermediateOutputPath)$(RiftwayMacBundleName)-notarize.zip</_RiftwayNotaryZip>
     </PropertyGroup>
-    <Exec Command="ditto -c -k --keepParent &quot;$(_RiftwayMacApp)&quot; &quot;$(_RiftwayNotaryZip)&quot;" />
-    <Exec Command="xcrun notarytool submit &quot;$(_RiftwayNotaryZip)&quot; --keychain-profile &quot;$(RiftwayMacNotaryProfile)&quot; --wait" />
-    <Exec Command="xcrun stapler staple &quot;$(_RiftwayMacApp)&quot;" />
+    <Exec EnvironmentVariables="$(_RiftwayEnv);RIFTWAY_ZIP=$(_RiftwayNotaryZip)" Command="ditto -c -k --keepParent &quot;$RIFTWAY_APP&quot; &quot;$RIFTWAY_ZIP&quot;" />
+    <Exec EnvironmentVariables="$(_RiftwayEnv);RIFTWAY_ZIP=$(_RiftwayNotaryZip)" Command="xcrun notarytool submit &quot;$RIFTWAY_ZIP&quot; --keychain-profile &quot;$RIFTWAY_PROFILE&quot; --wait" />
+    <Exec EnvironmentVariables="$(_RiftwayEnv)" Command="xcrun stapler staple &quot;$RIFTWAY_APP&quot;" />
     <Delete Files="$(_RiftwayNotaryZip)" />
   </Target>
 
