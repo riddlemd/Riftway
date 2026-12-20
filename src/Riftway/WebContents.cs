@@ -1050,6 +1050,12 @@ public sealed unsafe partial class WebContents
 
     internal cef_browser_t* Browser => _browser;
 
+    // Scheme handlers learn the requesting page from CEF's browser id.
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<int, WebContents> s_byBrowserId = new();
+    private int _browserId;
+
+    internal static WebContents? FromBrowserId(int id) => s_byBrowserId.TryGetValue(id, out var page) ? page : null;
+
     internal bool HasBrowser => _browser is not null;
 
     internal DevToolsChannel DevTools => _devTools;
@@ -1058,6 +1064,8 @@ public sealed unsafe partial class WebContents
     {
         NativeObject.AddRef(browser);
         _browser = browser;
+        _browserId = browser->get_identifier(browser);
+        s_byBrowserId[_browserId] = this;
         _devTools.Attach(browser);
         ReadDevToolsTargetId();
         if (_preferences.DevTools) WatchDevTools();
@@ -1186,6 +1194,7 @@ public sealed unsafe partial class WebContents
             catch (InvalidOperationException) { }
         }
         Debugger.OnTargetDestroyed();
+        s_byBrowserId.TryRemove(new KeyValuePair<int, WebContents>(_browserId, this));
         NativeObject.Release(_browser);
         _browser = null;
         _ready = false;

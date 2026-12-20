@@ -9,7 +9,7 @@ These figures are counted from the rows: after changing a row or checklist item,
 
 | Measure | Done | Partial | Not started | Total |
 |---|---|---|---|---|
-| Module rows below | 11 | 45 | 11 | 67 |
+| Module rows below | 11 | 46 | 10 | 67 |
 | M2 rows | 3 | 18 | 0 | 21 |
 
 The 67 rows include `BrowserView` (deprecated, never implemented; counted as not started).
@@ -80,7 +80,7 @@ Detailed item-by-item status, including `navigationHistory` and `WebFrameMain`: 
 | `NavigationHistory` | `NavigationHistory` | CEF | M2 | partial: back/forward, index/offset moves, entries, clear; no `removeEntryAtIndex` or `restore` (see DRIFT.md) |
 | `Debugger` (`webContents.debugger`) | `Debugger` (DevTools protocol) | CEF | M2 | done: `attach` (protocol version check), `isAttached`, `detach`, `sendCommand` (with `sessionId`), `message` and `detach` events; shares Riftway's protocol session (DRIFT C43) |
 | `webFrame` (renderer) | `riftway.webFrame` in the preload | CEF (DevTools protocol) | M6 | partial: zoom (factor and level), `insertCSS`/`removeInsertedCSS`, `insertText`, `executeJavaScript`, `executeJavaScriptInIsolatedWorld`, `frameToken`, for the frame that calls (I8) |
-| `webUtils` (renderer) | `riftway.webUtils` | CEF | M6 | — |
+| `webUtils` (renderer) | `riftway.webUtils` | CEF | M6 | partial: `getPathForFile` (picked and dropped files; paste is unchecked, see DRIFT.md I10) |
 | `sharedTexture` | `SharedTexture` | Patch | M7 | — |
 
 ## IPC and preload
