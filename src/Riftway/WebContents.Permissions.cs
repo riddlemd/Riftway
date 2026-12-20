@@ -18,9 +18,105 @@ public sealed partial class WebContents
     {
         var (url, isMainFrame) = RequestingFrameOf(prompt.Origin);
         var details = new PermissionRequestDetails(url, isMainFrame);
+        var check = new PermissionCheckDetails(url, isMainFrame) { EmbeddingOrigin = MainFrameState() is { } main ? PermissionNames.OriginUrl(main.Origin) : null };
         var answers = await Task.WhenAll(PermissionNames.Of(prompt.Permissions)
-            .Select(name => Session.DecidePermissionAsync(this, name, details))).ConfigureAwait(false);
+            .Select(name => PermissionNames.IsDecidedByCheck(name)
+                ? Task.FromResult(Session.CheckPermission(this, name, PermissionNames.OriginUrl(prompt.Origin), check))
+                : Session.DecidePermissionAsync(this, name, details))).ConfigureAwait(false);
         return answers.All(granted => granted);
+    }
+
+    /// <summary>UI thread: sends what a page owes its browser context, Riftway's grant (while the session has no check
+    /// handler) before the app's own overrides, so the app's explicit choices win on every path (drift E49). Once through
+    /// one page covers the whole context.</summary>
+    internal void SendPermissionSteps() => WithBrowserContext(SendSteps);
+
+    // The context id may arrive after a handler was set, whose reset already went out: the steps are read now.
+    private void SendSteps(string? context)
+    {
+        foreach (var step in LocalNetworkGrantState.Steps(Session.GrantsLocalNetworkUnasked, HasBrowser))
+        {
+            if (step == PermissionStep.RiftwayGrant) SendLocalNetworkGrant(context);
+            else SendAppOverrides(context);
+        }
+    }
+
+    /// <summary>UI thread: drops the DevTools overrides so the check handler is asked. DevTools has no way to remove one:
+    /// a <c>prompt</c> override answers "refused" without asking, so the reset also drops the app's own overrides, which are
+    /// sent again right after (drift E49).</summary>
+    internal void DropPermissionOverrides() => WithBrowserContext(context =>
+    {
+        _devTools.Send("Browser.resetPermissions",
+            w => { if (context is not null) w.WriteString("browserContextId", context); },
+            (_, error) =>
+            {
+                if (error is not null) Console.Error.WriteLine($"[Riftway] DevTools Browser.resetPermissions failed: {error}");
+            });
+        SendSteps(context);
+    });
+
+    // UI thread: the app's permission commands, as it sent them; they only reach this session's default context.
+    private void OnAppDebuggerCommand(string method, string? parameters)
+    {
+        if (!Session.IsDefault || method is not ("Browser.setPermission" or "Browser.grantPermissions" or "Browser.resetPermissions")) return;
+        Session.AppPermissions.Apply(method, parameters, _browserContextId);
+        // The app's reset took Riftway's grant with it.
+        if (method == "Browser.resetPermissions") SendPermissionSteps();
+    }
+
+    private void SendAppOverrides(string? context)
+    {
+        foreach (var (method, parameters) in Session.AppPermissions.Replay())
+            _devTools.Send(method, w =>
+            {
+                using var document = JsonDocument.Parse(parameters);
+                foreach (var property in document.RootElement.EnumerateObject()) property.WriteTo(w);
+                if (context is not null) w.WriteString("browserContextId", context);
+            }, (_, error) =>
+            {
+                if (error is not null) Console.Error.WriteLine($"[Riftway] DevTools {method} replay failed: {error}");
+            });
+    }
+
+    // Set by a self-check (InternalsVisibleTo) to take over a page's context-id arrival: the hook gets the continuation
+    // and runs it when it chooses; its task ends once the sends are issued. Reaches an order a real reply cannot be raced into.
+    internal static Action<Func<Task>>? ContextIdHoldForTests { get; set; }
+
+    private string? _browserContextId;
+
+    // The page's own context id, as Chromium reports it for its target; null leaves DevTools' default context.
+    private void WithBrowserContext(Action<string?> send)
+    {
+        if (_browserContextId is not null) { send(_browserContextId); return; }
+        _devTools.Send("Target.getTargetInfo", onResult: (result, error) =>
+        {
+            if (error is not null) Console.Error.WriteLine($"[Riftway] DevTools Target.getTargetInfo failed: {error}");
+            else if (result.TryGetProperty("targetInfo", out var info) && info.TryGetProperty("browserContextId", out var id))
+                _browserContextId = id.GetString();
+            if (ContextIdHoldForTests is { } hold) hold(() =>
+            {
+                var sent = new TaskCompletionSource();
+                CefThread.PostUi(() => { try { send(_browserContextId); } finally { sent.SetResult(); } });
+                return sent.Task;
+            });
+            else send(_browserContextId);
+        });
+    }
+
+    private void SendLocalNetworkGrant(string? context)
+    {
+        foreach (var name in PermissionNames.LocalNetwork)
+            _devTools.Send("Browser.setPermission", w =>
+            {
+                w.WriteStartObject("permission");
+                w.WriteString("name", name);
+                w.WriteEndObject();
+                w.WriteString("setting", "granted");
+                if (context is not null) w.WriteString("browserContextId", context);
+            }, (_, error) =>
+            {
+                if (error is not null) Console.Error.WriteLine($"[Riftway] DevTools Browser.setPermission {name} failed: {error}");
+            });
     }
 
     private void OnPromptSettled(PermissionPrompt prompt, bool accepted)

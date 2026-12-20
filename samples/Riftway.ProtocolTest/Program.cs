@@ -7,6 +7,9 @@ using Riftway;
 var app = RiftwayApp.Create("Riftway.ProtocolTest");
 if (args.Contains("--enable-sandbox")) app.EnableSandbox();
 var failures = -1;
+// The loopback checks give up before this app-wide limit fires, so a hang is a named FAIL, not "no report".
+var testTimeout = TimeSpan.FromSeconds(int.Parse(Environment.GetEnvironmentVariable("RIFTWAY_TEST_TIMEOUT") ?? "60"));
+var clock = System.Diagnostics.Stopwatch.StartNew();
 BrowserWindow? window = null;
 var web = Path.Combine(AppContext.BaseDirectory, "web");
 
@@ -78,6 +81,30 @@ IpcMain.Handle("report", e =>
     _ = RunLoadUrlChecks(results).ContinueWith(done =>
     {
         if (done.Exception is { } error) results.Add(("loadURL checks ran", false, error.InnerException?.Message ?? error.Message));
+        // Collected apart: a task that outlives its wait must not change the list printed below.
+        // A queue: the checks may still add while a timed-out run is read.
+        var loopbackResults = new ConcurrentQueue<(string Name, bool Pass, string Detail)>();
+        // The checks end before the app-wide timer, which reports "no report" and closes the window.
+        var budget = TimeSpan.FromSeconds((testTimeout - clock.Elapsed).TotalSeconds - 5);
+        if (budget < TimeSpan.FromSeconds(5)) results.Add(("loopback checks finished", false, $"only {Math.Max(0, budget.TotalSeconds + 5):0}s left"));
+        else
+        {
+            var loopbackChecks = RunLoopbackChecks(loopbackResults);
+            try
+            {
+                if (loopbackChecks.Wait(budget)) results.AddRange(loopbackResults.ToArray());
+                else
+                {
+                    results.AddRange(loopbackResults.ToArray());
+                    results.Add(("loopback checks finished", false, $"timeout after {budget.TotalSeconds:0}s"));
+                }
+            }
+            catch (Exception loopback)
+            {
+                results.AddRange(loopbackResults.ToArray());
+                results.Add(("loopback checks ran", false, loopback.InnerException?.Message ?? loopback.Message));
+            }
+        }
         foreach (var (name, pass, detail) in results) Console.WriteLine($"{(pass ? "PASS" : "FAIL")}  {name}  [{detail}]");
         failures = results.Count(r => !r.Pass);
         window?.Close();
@@ -219,6 +246,311 @@ async Task RunLoadUrlChecks(List<(string Name, bool Pass, string Detail)> result
     File.Delete(upload);
 }
 
+// Local Network Access: pages reach a server on the loopback address as in Electron, whose permission check handler
+// decides it and grants by default, whatever the document's origin.
+async Task RunLoopbackChecks(ConcurrentQueue<(string Name, bool Pass, string Detail)> results)
+{
+    var hits = new ConcurrentQueue<string>();
+    using var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+    listener.Start();
+    var port = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+    using var stop = new CancellationTokenSource();
+    var connections = new ConcurrentQueue<Task>();
+    var serving = Task.Run(async () =>
+    {
+        while (!stop.IsCancellationRequested)
+        {
+            var client = await listener.AcceptTcpClientAsync(stop.Token);
+            // One task per connection: Chromium may open a preconnect that never sends a request.
+            connections.Enqueue(Task.Run(async () =>
+            {
+                try
+                {
+                    using var owned = client;
+                    using var stream = client.GetStream();
+                    var buffer = new byte[8192];
+                    var read = await stream.ReadAsync(buffer, stop.Token);
+                    var target = System.Text.Encoding.ASCII.GetString(buffer, 0, read).Split("\r\n")[0].Split(' ').ElementAtOrDefault(1) ?? "";
+                    hits.Enqueue(target);
+                    // A "-page" path is a dev server's page: it loads a script and fetches from its own server.
+                    var page = target.EndsWith("-page", StringComparison.Ordinal);
+                    var body = page
+                        ? System.Text.Encoding.UTF8.GetBytes($"<!doctype html><script src=\"{target}-script\"></script><script>fetch('{target}-fetch')</script>")
+                        : target.EndsWith("-script", StringComparison.Ordinal) ? "void 0"u8.ToArray() : "loopback ok"u8.ToArray();
+                    await stream.WriteAsync(System.Text.Encoding.ASCII.GetBytes(
+                        $"HTTP/1.1 200 OK\r\nContent-Type: {(page ? "text/html" : "text/plain")}\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n"), stop.Token);
+                    await stream.WriteAsync(body, stop.Token);
+                }
+                catch (Exception e) when (e is OperationCanceledException or ObjectDisposedException or IOException) { }
+            }));
+        }
+    });
+
+    try
+    {
+        async Task<bool> Reached(params string[] paths)
+        {
+            for (var i = 0; i < 50 && !paths.All(hits.Contains); i++) await Task.Delay(100);
+            return paths.All(hits.Contains);
+        }
+
+        async Task<string> Frame(BrowserWindow target, string setup)
+            => (await target.WebContents.ExecuteJavaScriptAsync(
+                $"(() => {{ const f = document.createElement('iframe'); {setup}; document.body.appendChild(f); return 'added'; }})()"))?.GetValue<string>() ?? "";
+
+        // The app's page, a sandboxed srcdoc frame of it (an opaque origin, as a preview of generated HTML), and a framed
+        // dev server page in a generated-HTML preview's sandbox.
+        async Task Check(string name, BrowserWindow target, string page)
+        {
+            var console = new ConcurrentQueue<string>();
+            void OnConsole(object? sender, ConsoleMessageEventArgs e) => console.Enqueue(e.Message);
+            target.WebContents.ConsoleMessage += OnConsole;
+            try
+            {
+                await target.LoadUrl(page);
+                var path = $"/{name.Replace(' ', '-')}";
+                var fetched = await target.WebContents.ExecuteJavaScriptAsync(
+                    $"fetch('http://127.0.0.1:{port}{path}').then(r => r.text(), e => 'error: ' + e.message)");
+                results.Enqueue(($"loopback fetch from {page} ({name})", fetched?.GetValue<string>() == "loopback ok" && hits.Contains(path),
+                    $"{fetched} {string.Join(" | ", console)}"));
+                await Frame(target, $"f.sandbox = 'allow-scripts'; f.srcdoc = '<script>fetch(\"http://localhost:{port}{path}-srcdoc\")</script>'");
+                results.Enqueue(($"loopback fetch from a sandboxed srcdoc frame of {page} ({name})", await Reached(path + "-srcdoc"), string.Join(" | ", console)));
+                var framed = path + "-framed-page";
+                await Frame(target, $"f.sandbox = 'allow-scripts allow-forms allow-same-origin'; f.src = 'http://localhost:{port}{framed}'");
+                results.Enqueue(($"loopback dev server page framed in {page} ({name})", await Reached(framed, framed + "-script", framed + "-fetch"),
+                    $"page={hits.Contains(framed)} script={hits.Contains(framed + "-script")} fetch={hits.Contains(framed + "-fetch")} {string.Join(" | ", console)}"));
+            }
+            finally
+            {
+                target.WebContents.ConsoleMessage -= OnConsole;
+            }
+        }
+
+        async Task<bool> SrcdocReaches(BrowserWindow target, string tag)
+        {
+            await Frame(target, $"f.sandbox = 'allow-scripts'; f.srcdoc = '<script>fetch(\"http://localhost:{port}/{tag}\")</script>'");
+            return await Reached("/" + tag);
+        }
+
+        // The frame reports its fetch's outcome itself, so a refusal is seen rather than waited for.
+        async Task<string> SrcdocOutcome(BrowserWindow target, string tag)
+            => (await target.WebContents.ExecuteJavaScriptAsync(
+                $"new Promise(done => {{ const f = document.createElement('iframe'); addEventListener('message', e => {{ done(String(e.data)); f.remove(); }}, {{ once: true }}); f.sandbox = 'allow-scripts'; "
+                + $"f.srcdoc = '<script>fetch(\"http://localhost:{port}/{tag}\").then(() => parent.postMessage(\"reached\", \"*\"), () => parent.postMessage(\"refused\", \"*\"))</script>'; document.body.appendChild(f); }})"))?.GetValue<string>() ?? "";
+
+        await Check("window", window!, "app://localhost/nav?step=lna-window");
+        await Check("window custom host", window!, "app://test/nav?step=lna-test");
+        var offscreen = new BrowserWindow(new BrowserWindowOptions
+        {
+            Show = false,
+            WebPreferences = new WebPreferences { Preload = Path.Combine(web, "preload.js"), Offscreen = new OffscreenOptions() },
+        });
+        try { await Check("offscreen", offscreen, "app://localhost/nav?step=lna-offscreen"); }
+        finally
+        {
+            var gone = new TaskCompletionSource();
+            offscreen.WebContents.Destroyed += (_, _) => gone.TrySetResult();
+            offscreen.Close();
+            await gone.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+        // Closing a page must not take the grant from the session's other pages.
+        await Task.Delay(500);
+        results.Enqueue(("loopback fetch from a srcdoc frame after another page closed", await SrcdocReaches(window!, "after-close"), ""));
+
+        // Electron decides Local Network Access with the check handler alone: the request handler is never asked.
+        var checks = new ConcurrentQueue<string>();
+        var requests = new ConcurrentQueue<string>();
+        var session = window!.WebContents.Session;
+        const string NotificationState = "Notification.permission";
+        // An override the app set itself through the debugger, before the check handler.
+        var debugger_ = window.WebContents.Debugger;
+        debugger_.Attach();
+        await debugger_.SendCommandAsync("Browser.setPermission", new JsonObject { ["permission"] = new JsonObject { ["name"] = "notifications" }, ["setting"] = "granted" });
+        var notificationsBefore = (await window.WebContents.ExecuteJavaScriptAsync(NotificationState))?.GetValue<string>();
+        session.SetPermissionRequestHandler((_, permission, _) => { requests.Enqueue(permission); return Task.FromResult(true); });
+        session.SetPermissionCheckHandler((_, permission, origin, details) =>
+        {
+            if (permission != "loopback-network") return true;
+            checks.Enqueue($"{origin} {details.RequestingUrl} main={details.IsMainFrame} embedding={details.EmbeddingOrigin}");
+            return false;
+        });
+        try
+        {
+            var denied = await window.WebContents.ExecuteJavaScriptAsync(
+                $"fetch('http://127.0.0.1:{port}/check-denied').then(r => r.text(), e => 'error: ' + e.message)");
+            results.Enqueue(("a check handler refusing loopback-network refuses the fetch, unasked by the request handler",
+                denied?.GetValue<string>() is { } text && text.StartsWith("error", StringComparison.Ordinal) && !hits.Contains("/check-denied")
+                    && checks.Contains("app://test/ app://test/nav?step=lna-test main=True embedding=app://test/") && !requests.Contains("loopback-network"),
+                $"{denied} checks=[{string.Join("; ", checks)}] requests=[{string.Join("; ", requests)}]"));
+            var notifications = await window.WebContents.ExecuteJavaScriptAsync(NotificationState);
+            // Riftway replays the app's recorded overrides after the reset it sends when a handler is first set (drift E49).
+            results.Enqueue(("setting a check handler keeps the app's own DevTools permission overrides", notificationsBefore == "granted" && notifications?.GetValue<string>() == "granted", $"before={notificationsBefore} after={notifications}"));
+
+            // With a handler already set, the app's override survives a swap to another handler: nothing is reset.
+            await debugger_.SendCommandAsync("Browser.setPermission", new JsonObject { ["permission"] = new JsonObject { ["name"] = "notifications" }, ["setting"] = "granted" });
+            session.SetPermissionCheckHandler((_, _, _, _) => true);
+            await Task.Delay(500);
+            var afterSwap = (await window.WebContents.ExecuteJavaScriptAsync(NotificationState))?.GetValue<string>();
+            results.Enqueue(("replacing a check handler by another keeps the app's own DevTools permission overrides", afterSwap == "granted", $"after={afterSwap}"));
+        }
+        finally
+        {
+            session.SetPermissionCheckHandler(null);
+        }
+
+        // Electron asks the check handler on every request: a grant is not remembered, so the second request can be refused.
+        var grant = true;
+        var asked = 0;
+        session.SetPermissionCheckHandler((_, permission, _, _) =>
+        {
+            if (permission == "loopback-network") Interlocked.Increment(ref asked);
+            return permission != "loopback-network" || Volatile.Read(ref grant);
+        });
+        try
+        {
+            var first = await window.WebContents.ExecuteJavaScriptAsync(
+                $"fetch('http://127.0.0.1:{port}/check-first').then(r => r.text(), e => 'error: ' + e.message)");
+            var askedForFirst = Volatile.Read(ref asked);
+            Volatile.Write(ref grant, false);
+            var second = await window.WebContents.ExecuteJavaScriptAsync(
+                $"fetch('http://127.0.0.1:{port}/check-second').then(r => r.text(), e => 'error: ' + e.message)");
+            var askedForSecond = Volatile.Read(ref asked) - askedForFirst;
+            results.Enqueue(("a check handler that granted a loopback fetch is asked again and can refuse the next",
+                first?.GetValue<string>() == "loopback ok" && second?.GetValue<string>() is { } again && again.StartsWith("error", StringComparison.Ordinal) && !hits.Contains("/check-second")
+                    && askedForFirst >= 1 && askedForSecond >= 1,
+                $"first={first} second={second} askedForFirst={askedForFirst} askedForSecond={askedForSecond}"));
+        }
+        finally
+        {
+            session.SetPermissionCheckHandler(null);
+            session.SetPermissionRequestHandler(null);
+            // Granted, not prompt: a prompt override would refuse every later notification request unasked, and nothing after this reads it.
+            await debugger_.SendCommandAsync("Browser.setPermission", new JsonObject { ["permission"] = new JsonObject { ["name"] = "notifications" }, ["setting"] = "granted" });
+            debugger_.Detach();
+        }
+        results.Enqueue(("loopback fetch from a srcdoc frame once the check handler is removed", await SrcdocReaches(window, "handler-removed"), ""));
+
+        // No handler: an app's debugger that set an override and detaches must not take Riftway's grant with it.
+        debugger_.Attach();
+        try { await debugger_.SendCommandAsync("Browser.setPermission", new JsonObject { ["permission"] = new JsonObject { ["name"] = "notifications" }, ["setting"] = "granted" }); }
+        finally { debugger_.Detach(); }
+        await Task.Delay(500);
+        results.Enqueue(("loopback fetch from a srcdoc frame after an app's debugger that set an override detached", await SrcdocReaches(window, "debugger-detached"), ""));
+
+        // No handler: the app's override survives a second default-session page that opens and closes, which drops the context's overrides.
+        debugger_.Attach();
+        try
+        {
+            await debugger_.SendCommandAsync("Browser.setPermission", new JsonObject { ["permission"] = new JsonObject { ["name"] = "notifications" }, ["setting"] = "granted" });
+            var second = new BrowserWindow(new BrowserWindowOptions { Show = false, WebPreferences = new WebPreferences { Preload = Path.Combine(web, "preload.js") } });
+            await second.LoadUrl("app://localhost/nav?step=lna-second");
+            var secondGone = new TaskCompletionSource();
+            second.WebContents.Destroyed += (_, _) => secondGone.TrySetResult();
+            second.Close();
+            await secondGone.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            await Task.Delay(1000);
+            var afterClose = (await window.WebContents.ExecuteJavaScriptAsync(NotificationState))?.GetValue<string>();
+            results.Enqueue(("the app's DevTools permission override survives another default-session page closing", afterClose == "granted", $"after={afterClose}"));
+            results.Enqueue(("loopback fetch from a srcdoc frame after another page closed, the app's override set", await SrcdocReaches(window, "second-closed"), ""));
+
+            // The app's own reset drops Riftway's grant too, which goes out again while no handler is set.
+            await debugger_.SendCommandAsync("Browser.resetPermissions");
+            results.Enqueue(("loopback fetch from a srcdoc frame after the app reset its permission overrides", await SrcdocReaches(window, "app-reset"), ""));
+        }
+        finally { debugger_.Detach(); }
+
+        // The app's own override wins over Riftway's grant on every path: a wildcard denial of loopback-network stays in force
+        // when another default-session page opens, which grants again first and replays the app's record after.
+        debugger_.Attach();
+        BrowserWindow? other = null;
+        try
+        {
+            await debugger_.SendCommandAsync("Browser.setPermission", new JsonObject { ["permission"] = new JsonObject { ["name"] = "loopback-network" }, ["setting"] = "denied" });
+            var otherArrived = new TaskCompletionSource<Task>();
+            WebContents.ContextIdHoldForTests = release => otherArrived.TrySetResult(release());
+            other = new BrowserWindow(new BrowserWindowOptions { Show = false, WebPreferences = new WebPreferences { Preload = Path.Combine(web, "preload.js") } });
+            await other.LoadUrl("app://localhost/nav?step=lna-override-wins");
+            // Its grant and the app's record are issued once its context id arrived, in that order.
+            await (await otherArrived.Task.WaitAsync(TimeSpan.FromSeconds(10))).WaitAsync(TimeSpan.FromSeconds(10));
+            WebContents.ContextIdHoldForTests = null;
+            var outcome = await SrcdocOutcome(window, "override-wins");
+            results.Enqueue(("the app's loopback-network denial still refuses a srcdoc frame's fetch after another page opened", outcome == "refused" && !hits.Contains("/override-wins"), $"outcome={outcome}"));
+            await debugger_.SendCommandAsync("Browser.resetPermissions");
+        }
+        finally
+        {
+            WebContents.ContextIdHoldForTests = null;
+            debugger_.Detach();
+            if (other is not null)
+            {
+                var otherGone = new TaskCompletionSource();
+                other.WebContents.Destroyed += (_, _) => otherGone.TrySetResult();
+                other.Close();
+                await otherGone.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            }
+        }
+
+        // A page whose context id is still pending when a handler is set must not grant after the reset the handler caused.
+        var guardChecks = new ConcurrentQueue<string>();
+        // The test seam holds the new page's context id back until the handler is set, an order a real reply cannot be raced into.
+        var held = new TaskCompletionSource<Func<Task>>();
+        var firstHeld = 0;
+        WebContents.ContextIdHoldForTests = release =>
+        {
+            if (Interlocked.Exchange(ref firstHeld, 1) == 0) held.TrySetResult(release);
+            else _ = release();
+        };
+        var pending = new BrowserWindow(new BrowserWindowOptions { Show = false, WebPreferences = new WebPreferences { Preload = Path.Combine(web, "preload.js") } });
+        try
+        {
+            await pending.LoadUrl("app://localhost/nav?step=lna-pending");
+            var heldInTime = await Task.WhenAny(held.Task, Task.Delay(TimeSpan.FromSeconds(10))) == held.Task;
+            var release = heldInTime ? held.Task.Result : () => Task.CompletedTask;
+            // The hold is still pending when the handler is set: the check fails rather than passes if the id never arrived held.
+            var holdPending = heldInTime;
+            session.SetPermissionCheckHandler((_, permission, origin, _) =>
+            {
+                if (permission != "loopback-network") return true;
+                guardChecks.Enqueue(origin);
+                return false;
+            });
+            // The handler's reset reached the context once the first page's loopback fetch is asked of the handler.
+            for (var i = 0; i < 100 && guardChecks.IsEmpty; i++)
+            {
+                await window.WebContents.ExecuteJavaScriptAsync($"fetch('http://127.0.0.1:{port}/guard-probe').then(r => r.text(), e => 'error: ' + e.message)");
+                if (guardChecks.IsEmpty) await Task.Delay(50);
+            }
+            var resetSeen = !guardChecks.IsEmpty;
+            await release().WaitAsync(TimeSpan.FromSeconds(10));
+            var guarded = await pending.WebContents.ExecuteJavaScriptAsync(
+                $"fetch('http://127.0.0.1:{port}/guard-main').then(r => r.text(), e => 'error: ' + e.message)");
+            var srcdoc = await SrcdocOutcome(pending, "guard-srcdoc");
+            results.Enqueue(("a check handler set while a new page's context id is pending refuses its loopback fetches and is asked",
+                holdPending && resetSeen && guarded?.GetValue<string>() is { } refused && refused.StartsWith("error", StringComparison.Ordinal) && srcdoc == "refused"
+                    && !hits.Contains("/guard-main") && !hits.Contains("/guard-srcdoc") && guardChecks.Contains("app://localhost/"),
+                $"holdPending={holdPending} resetSeen={resetSeen} main={guarded} srcdoc={srcdoc} asked=[{string.Join("; ", guardChecks)}]"));
+        }
+        finally
+        {
+            WebContents.ContextIdHoldForTests = null;
+            session.SetPermissionCheckHandler(null);
+            var pendingGone = new TaskCompletionSource();
+            pending.WebContents.Destroyed += (_, _) => pendingGone.TrySetResult();
+            pending.Close();
+            await pendingGone.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+
+    }
+    finally
+    {
+        // Every connection task ends before the token source and listener are disposed.
+        stop.Cancel();
+        listener.Stop();
+        try { await serving; } catch (Exception e) when (e is OperationCanceledException or ObjectDisposedException or System.Net.Sockets.SocketException) { }
+        await Task.WhenAll(connections);
+    }
+}
+
 app.Ready += (_, _) =>
 {
     window = new BrowserWindow(new BrowserWindowOptions
@@ -231,7 +563,7 @@ app.Ready += (_, _) =>
     // Queued until the preload is registered: the options must survive the wait.
     window.LoadUrl("app://test/index.html", new LoadUrlOptions { ExtraHeaders = "X-Initial: queued" });
 
-    _ = Task.Delay(TimeSpan.FromSeconds(int.Parse(Environment.GetEnvironmentVariable("RIFTWAY_TEST_TIMEOUT") ?? "60"))).ContinueWith(_ =>
+    _ = Task.Delay(testTimeout).ContinueWith(_ =>
     {
         if (failures < 0)
         {

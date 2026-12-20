@@ -26,6 +26,7 @@
   <ItemGroup>
     <InternalsVisibleTo Include="Riftway.Tests" />
     <InternalsVisibleTo Include="Riftway.WindowTest" />
+    <InternalsVisibleTo Include="Riftway.ProtocolTest" />
   </ItemGroup>
 
 

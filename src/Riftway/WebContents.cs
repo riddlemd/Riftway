@@ -78,7 +78,7 @@ public sealed unsafe partial class WebContents
         _appPreloadPath = appPreloadPath;
         _devTools.EventReceived += OnDevToolsEvent;
         RegisterMethods();
-        Debugger = new Debugger(_devTools, () => _ready);
+        Debugger = new Debugger(_devTools, () => _ready) { CommandSucceeded = OnAppDebuggerCommand };
 
         Display = new DisplayHandler
         {
@@ -1099,6 +1099,7 @@ public sealed unsafe partial class WebContents
         // Main world first: its listeners must exist when the isolated preload exposes APIs.
         _devTools.Send("Page.addScriptToEvaluateOnNewDocument", w => w.WriteString("source", s_mainWorldStub));
         AddPermissionCheckScript();
+        if (Session.LocalNetworkGrant.PageStarted(Session.GrantsLocalNetworkUnasked) == LocalNetworkGrantAction.Grant) SendPermissionSteps();
         AddIsolatedScript();
         FinishSetup();
     }
@@ -1177,6 +1178,13 @@ public sealed unsafe partial class WebContents
         foreach (var page in PopupPages.ToArray()) page.Close();
         PopupPages.Clear();
         _devTools.Detach();
+        // This page's DevTools session drops the session's grant as it goes; queued so the others set it after that.
+        // Posting fails only once CEF is shutting down, when no page needs the grant.
+        if (Session.IsDefault)
+        {
+            try { CefThread.PostUi(Session.SyncLocalNetworkGrant); }
+            catch (InvalidOperationException) { }
+        }
         Debugger.OnTargetDestroyed();
         NativeObject.Release(_browser);
         _browser = null;
