@@ -53,6 +53,7 @@ public sealed partial class WebContents
     private void OnMainIsolatedContext(int context)
     {
         if (_pointerReporting) Deliver(context, PointerReportingMessage(true));
+        OnViewAnchorContext(context);
     }
 
     // UI thread.
