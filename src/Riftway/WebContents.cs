@@ -857,6 +857,8 @@ public sealed unsafe partial class WebContents
         var script = new System.Text.StringBuilder("(() => {\nlet reportPreloadError;\n")
             .Append("const riftwayOptions = { preferredSizeMode: ").Append(_preferences.EnablePreferredSizeMode ? "true" : "false").Append(" };\n")
             .Append(PreloadProcessScript(Environment.ProcessPath ?? "", _preferences.AdditionalArguments)).Append('\n')
+            // Before the runtime, which deletes the binding the view-anchor script keeps.
+            .Append(s_viewAnchorScript).Append('\n')
             .Append(s_preloadRuntime);
         var paths = Session.GetPreloadScripts().Select(p => p.FilePath).ToList();
         if (_appPreloadPath is not null) paths.Add(_appPreloadPath);
@@ -1177,6 +1179,7 @@ public sealed unsafe partial class WebContents
         foreach (var page in PopupPages.ToArray()) page.Close();
         PopupPages.Clear();
         _devTools.Detach();
+        CompleteViewAnchorDeliveries();
         Debugger.OnTargetDestroyed();
         NativeObject.Release(_browser);
         _browser = null;
@@ -1248,7 +1251,12 @@ public sealed unsafe partial class WebContents
 
             case "Runtime.executionContextDestroyed":
                 var gone = parameters.GetProperty("executionContextId").GetInt32();
-                if (gone == _isolatedContext) _isolatedContext = null;
+                if (IsViewAnchorContext(gone, _isolatedContext))
+                {
+                    _isolatedContext = null;
+                    // The script that follows the anchors went with it, whether or not the contexts were cleared.
+                    OnViewAnchorsLost();
+                }
                 PortLink.ContextGone(this, gone);
                 SyncIpc.Forget(this, gone);
                 if (_contextFrames.Remove(gone, out var owner) && _frames.TryGetValue(owner, out var ownerFrame))
@@ -1263,6 +1271,7 @@ public sealed unsafe partial class WebContents
                 SyncIpc.Forget(this, null);
                 _isolatedContext = null;
                 _contextFrames.Clear();
+                OnViewAnchorsLost();
                 foreach (var frame in _frames.Values) frame.DefaultContext = frame.IsolatedContext = null;
                 break;
         }
@@ -1313,6 +1322,9 @@ public sealed unsafe partial class WebContents
                 break;
             case "psize" when context == _isolatedContext:
                 OnPagePreferredSize(args);
+                break;
+            case "anchors" when context == _isolatedContext:
+                OnViewAnchorsReported(args[0]);
                 break;
             case "sync-hello":
                 SyncIpc.Register(args[0].GetString()!, this, context);

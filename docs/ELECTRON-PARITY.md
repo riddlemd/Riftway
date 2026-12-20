@@ -64,7 +64,7 @@ Detailed item-by-item status: [parity/browser-window.md](parity/browser-window.m
 | `ImageView` | `ImageView` | CEF + .NET | M5 | — |
 | `win.setSimpleFullScreen` (macOS) | `BrowserWindow.SetSimpleFullScreen` | OS | M2 | done (native full screen blacks out other displays on macOS) |
 | `BrowserView` (deprecated) | not implemented; use `WebContentsView` | — | — | — |
-| `<webview>` tag | `<webview>` | Patch | M7 | — |
+| `<webview>` tag | `<webview>`; until then `BrowserWindow.AttachViewToElement` | Patch (stock CEF for the interim) | M7 | interim: a `WebContentsView` kept on a `[riftway-view]` element (bounds, clipping, visibility, freeze for overlays), see [parity/webview.md](parity/webview.md) (DRIFT V20) |
 | `window.open` handling | `WebContents.SetWindowOpenHandler` | CEF | M2 | partial: handler (allow/deny, override options, outlivesOpener, `createWindow` into the app's window or view), `did-create-window`, popups as full `BrowserWindow`s with the opener's preferences and preload, no popup blocker (see DRIFT.md) |
 | `screen` | `Screen` | CEF | M2 | partial: displays with all of Electron's fields (macOS and Windows), nearest/matching, cursor point, DIP conversion, display events (from OS notifications on macOS, window messages on Windows and XRandR events on Linux, polled only without XRandR; see DRIFT.md) |
 | `-electron-corner-smoothing` CSS | same CSS property | Patch | M7 | — |

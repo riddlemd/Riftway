@@ -137,6 +137,25 @@ RiftwayMacBundle=true dotnet watch --project samples/Riftway.BlazorSample
 [OpenUI Lang](https://www.openui.com/docs/openui-lang) that Blazor draws as live components while it streams. The
 model is called from the .NET main process, and the program's queries and actions call the app's C# code directly.
 
+### A browser page inside your layout
+
+A page can hold an isolated browser page (its own process and partition, no IPC bridge) in its layout: mark an element
+and attach a `WebContentsView` to it, and the view follows the element's bounds, clipping and visibility.
+
+```html
+<div riftway-view="preview" style="flex: 1"></div>   <!-- Blazor: <RiftwayWebView Name="preview" style="flex: 1" /> -->
+```
+
+```csharp
+var guest = new WebContentsView(new() { WebPreferences = new() { Partition = "persist:preview" } });
+using var anchor = window.AttachViewToElement(guest, "preview");
+await guest.WebContents.LoadUrl("https://example.com");
+```
+
+It is a native view over the element, not an in-page `<webview>` (that needs a CEF patch, M7): it trails fast scrolling
+by a frame, and draws above the page, so menus that must cover it freeze it into a picture first (`anchor.FreezeAsync()`
+or `riftway-view-freeze-when=".menu.open"`). Details: [docs/parity/webview.md](docs/parity/webview.md).
+
 ## Why one Chromium
 
 System webviews (WebView2, WKWebView, WebKitGTK) mean three engines with different rendering and codecs. Riftway ships one Chromium everywhere, like Electron, but with .NET as the main process instead of Node. The cost is size, about the same as Electron.

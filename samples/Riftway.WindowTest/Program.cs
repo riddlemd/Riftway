@@ -15,6 +15,13 @@ var app = RiftwayApp.Create("Riftway.WindowTest");
 var debugPort = FreePort();
 app.CommandLine.AppendSwitch("remote-debugging-port", debugPort.ToString());
 var failures = -1;
+// `--only view-anchor` runs that group of checks alone, then quits.
+var only = args.SkipWhile(a => a != "--only").Skip(1).FirstOrDefault();
+if (args.Contains("--only") && only != ViewAnchorChecks.Name)
+{
+    Console.Error.WriteLine($"Unknown --only value '{only}'; known: {ViewAnchorChecks.Name}");
+    return 2;
+}
 var results = new List<string>();
 var step = TimeSpan.FromSeconds(5);
 var simpleReady = false;
@@ -68,6 +75,13 @@ static bool Eventually(Func<bool> condition, TimeSpan timeout)
 async Task RunAsync(BrowserWindow win, BrowserWindow simple)
 {
     await Task.Delay(1000);
+    if (only == ViewAnchorChecks.Name)
+    {
+        await ViewAnchorChecks.RunAsync((name, pass, detail) => Check(name, pass, detail), step);
+        failures = results.Count(r => r.StartsWith("FAIL", StringComparison.Ordinal));
+        app.Quit();
+        return;
+    }
 
     // Lookup.
     Check("ids are unique", win.Id != simple.Id, $"{win.Id} {simple.Id}");
@@ -8641,7 +8655,7 @@ app.Ready += (_, _) =>
 };
 
 app.Run();
-if (failures >= 0)
+if (failures >= 0 && only is null)
 {
     // Checked once Run has returned: the final Quit must have raised WillQuit on its way out.
     Check("WillQuit is raised when the app quits", willQuit == 1, willQuit);

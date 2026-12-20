@@ -153,6 +153,7 @@ public sealed unsafe partial class WebContents
     private void OnRenderProcessTerminated(cef_termination_status_t status, int exitCode)
     {
         var details = new RenderProcessGoneEventArgs(RenderProcessGoneReason.Of(status), exitCode);
+        OnViewAnchorsLost();
         RiftwayApp.CurrentOrNull?.RaiseRenderProcessGone(this, details);
         RenderProcessGone?.Invoke(this, details);
     }
