@@ -19,6 +19,9 @@ public sealed class Debugger
     private readonly List<Action> _queued = [];
     private volatile bool _attached;
 
+    // UI thread: a command the app sent to the page itself succeeded; Riftway keeps the permission overrides among them.
+    internal Action<string, string?>? CommandSucceeded { get; set; }
+
     internal Debugger(DevToolsChannel channel, Func<bool> hasTarget)
     {
         _channel = channel;
@@ -75,13 +78,22 @@ public sealed class Debugger
             void Send() => _channel.Send(method, parameters is null ? null : w => WriteMembers(w, parameters), (result, error) =>
             {
                 if (!_pending.Remove(done)) return;
-                if (error is not null) done.TrySetException(new DebuggerCommandException(method, error));
-                else done.TrySetResult(result.ValueKind == JsonValueKind.Undefined ? new JsonObject() : JsonNode.Parse(result.GetRawText()));
+                CompleteCommand(done, method, parameters, sessionId, result, error);
             }, sessionId);
             if (_hasTarget()) Send();
             else _queued.Add(Send);
         });
         return done.Task;
+    }
+
+    // The app's task completes first: Riftway's hook must never keep a reply from the app.
+    internal void CompleteCommand(TaskCompletionSource<JsonNode?> done, string method, string? parameters, string? sessionId, JsonElement result, string? error)
+    {
+        if (error is not null) { done.TrySetException(new DebuggerCommandException(method, error)); return; }
+        done.TrySetResult(result.ValueKind == JsonValueKind.Undefined ? new JsonObject() : JsonNode.Parse(result.GetRawText()));
+        if (sessionId is not null) return;
+        try { CommandSucceeded?.Invoke(method, parameters); }
+        catch (Exception e) { Console.Error.WriteLine($"[Riftway] Recording the debugger command {method} failed: {e}"); }
     }
 
     // UI thread: the page's browser exists; commands sent before it go now.

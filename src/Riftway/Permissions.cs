@@ -1,3 +1,5 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using Riftway.Cef.Interop;
 
 namespace Riftway;
@@ -82,6 +84,17 @@ internal static class PermissionNames
         (cef_permission_request_types_t.CEF_PERMISSION_TYPE_LOOPBACK_NETWORK, "loopback-network"),
         (cef_permission_request_types_t.CEF_PERMISSION_TYPE_SENSORS, "sensors"),
     ];
+
+    /// <summary>Local Network Access's permissions, by their Electron (and DevTools) names.</summary>
+    internal static readonly string[] LocalNetwork = ["local-network-access", "local-network", "loopback-network"];
+
+    /// <summary>Whether Electron decides <paramref name="name"/> with the check handler alone: Chromium asks Local Network
+    /// Access's status first, and Electron answers it from the check handler, never reaching the request handler.</summary>
+    internal static bool IsDecidedByCheck(string name) => LocalNetwork.Contains(name);
+
+    /// <summary>Whether a session's pages grant Local Network Access through a DevTools permission override, as Electron
+    /// grants it with no check handler. DevTools reaches only the default browser context (drift E49).</summary>
+    internal static bool GrantsLocalNetworkUnasked(bool defaultSession, bool hasCheckHandler) => defaultSession && !hasCheckHandler;
 
     /// <summary>Chrome-only prompts with no Electron permission: Electron never gates them, so they are granted unasked.</summary>
     internal const uint Ungated = (uint)cef_permission_request_types_t.CEF_PERMISSION_TYPE_MULTIPLE_DOWNLOADS;
@@ -223,3 +236,107 @@ internal static class PermissionNames
 
 /// <summary>A page's <c>navigator.permissions.query()</c> descriptor: its name and the flags that change the permission.</summary>
 internal sealed record PermissionQuery(string Name, bool Sysex = false, bool AllowWithoutSanitization = false);
+
+/// <summary>What a session does about Riftway's Local Network Access grant.</summary>
+internal enum LocalNetworkGrantAction { None, Grant, Reset }
+
+/// <summary>UI thread: whether Riftway's DevTools grant is applied in a session, so a reset goes out only when the grant
+/// ends; a reset also drops the app's own overrides (drift E49).</summary>
+internal sealed class LocalNetworkGrantState
+{
+    public bool Applied { get; private set; }
+
+    /// <summary>A page of the session starts: it grants when the session grants unasked.</summary>
+    public LocalNetworkGrantAction PageStarted(bool grantsUnasked)
+    {
+        if (!grantsUnasked) return LocalNetworkGrantAction.None;
+        Applied = true;
+        return LocalNetworkGrantAction.Grant;
+    }
+
+    /// <summary>The handler changed or a page closed. Chromium drops the overrides when a page closes, so with no handler the
+    /// remaining pages grant again; with a handler only the first change after a grant resets.</summary>
+    public LocalNetworkGrantAction Sync(bool grantsUnasked, bool hasPages)
+    {
+        if (!hasPages) { Applied = false; return LocalNetworkGrantAction.None; }
+        if (grantsUnasked) { Applied = true; return LocalNetworkGrantAction.Grant; }
+        if (!Applied) return LocalNetworkGrantAction.None;
+        Applied = false;
+        return LocalNetworkGrantAction.Reset;
+    }
+
+    /// <summary>What goes out after the context id is known, on every path (page start, regrant after a page close, after
+    /// Riftway's reset, after the app's reset): Riftway's grant first, then the app's record, so the app's choices win.
+    /// A handler set while the id was pending, or a page that closed, drops the grant.</summary>
+    public static IReadOnlyList<PermissionStep> Steps(bool grantsUnasked, bool hasBrowser)
+    {
+        if (!hasBrowser) return [];
+        return grantsUnasked ? [PermissionStep.RiftwayGrant, PermissionStep.AppOverrides] : [PermissionStep.AppOverrides];
+    }
+}
+
+/// <summary>One part of the permission commands a page sends to its browser context.</summary>
+internal enum PermissionStep { RiftwayGrant, AppOverrides }
+
+/// <summary>UI thread: the DevTools permission overrides the app set through <c>webContents.debugger</c> for a session's
+/// default context, kept to replay after something wipes them (drift E49). DevTools cannot remove one override, so a
+/// wipe is undone by sending the survivors again.</summary>
+internal sealed class AppPermissionOverrides
+{
+    internal const int Capacity = 1024;
+
+    // The list keeps the order the app sent them in; the dictionary finds a replaced entry in O(1).
+    private readonly LinkedList<(string Key, string Method, JsonObject Params)> _commands = [];
+    private readonly Dictionary<string, LinkedListNode<(string Key, string Method, JsonObject Params)>> _byKey = [];
+    private readonly Action<string> _warn;
+    private bool _warned;
+
+    public AppPermissionOverrides(Action<string>? warn = null) => _warn = warn ?? Console.Error.WriteLine;
+
+    /// <summary>A command the app sent succeeded. <paramref name="pageContext"/> is the sending page's context id; a command
+    /// naming another context, or one when the page's is not known, is not this record's.</summary>
+    public void Apply(string method, string? paramsJson, string? pageContext)
+    {
+        JsonObject? parameters;
+        try { parameters = string.IsNullOrEmpty(paramsJson) ? new JsonObject() : JsonNode.Parse(paramsJson) as JsonObject; }
+        catch (JsonException) { return; }
+        if (parameters is null) return;
+        if (parameters.Remove("browserContextId", out var named) && (pageContext is null || named?.GetValue<string>() != pageContext)) return;
+        switch (method)
+        {
+            case "Browser.resetPermissions":
+                _commands.Clear();
+                _byKey.Clear();
+                _warned = false;
+                break;
+            case "Browser.setPermission":
+                Record($"set|{parameters["permission"]?.ToJsonString()}|{parameters["origin"]}|{parameters["embeddedOrigin"]}", method, parameters);
+                break;
+            case "Browser.grantPermissions":
+                Record($"grant|{parameters["origin"]}", method, parameters);
+                break;
+        }
+    }
+
+    /// <summary>The commands to send again, in the order the app sent the ones still in force; none carry a context id.</summary>
+    public IReadOnlyList<(string Method, string ParamsJson)> Replay() => [.. _commands.Select(c => (c.Method, c.Params.ToJsonString()))];
+
+    // A later command for the same permission and origin replaces the earlier one, which it overrode.
+    private void Record(string key, string method, JsonObject parameters)
+    {
+        if (_byKey.Remove(key, out var old)) _commands.Remove(old);
+        else if (_byKey.Count >= Capacity)
+        {
+            // The oldest override is the one the app is least likely to still rely on.
+            var oldest = _commands.First!;
+            _commands.RemoveFirst();
+            _byKey.Remove(oldest.Value.Key);
+            if (!_warned)
+            {
+                _warned = true;
+                _warn($"[Riftway] The app's DevTools permission overrides exceed {Capacity}; the oldest are no longer replayed.");
+            }
+        }
+        _byKey[key] = _commands.AddLast((key, method, parameters));
+    }
+}

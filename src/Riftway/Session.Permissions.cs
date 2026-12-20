@@ -11,10 +11,38 @@ public sealed unsafe partial class Session
     /// <summary>Answers the session's permission checks: the handler gets the page, Electron's permission name, the
     /// checking origin (<c>https://host/</c>) and details, and grants with true. With none, every check is granted, as
     /// Electron. Electron's <c>ses.setPermissionCheckHandler()</c>.</summary>
-    /// <remarks>Only <c>navigator.permissions.query()</c> in the page's own frames is answered here; Chromium's other
-    /// checks follow its remembered prompt answers (drift E28).</remarks>
+    /// <remarks>Only <c>navigator.permissions.query()</c> in the page's own frames and Local Network Access are answered
+    /// here; Chromium's other checks follow its remembered prompt answers (drift E28, E49).</remarks>
     public void SetPermissionCheckHandler(Func<WebContents?, string, string, PermissionCheckDetails, bool>? handler)
-        => _permissionCheckHandler = handler;
+    {
+        _permissionCheckHandler = handler;
+        if (!WebContents.GetAllWebContents().Any(page => page.Session == this)) return;
+        if (CefThread.IsOnUiThread) { SyncLocalNetworkGrant(); return; }
+        // Posting fails only once CEF is shutting down, when no page needs the grant.
+        try { CefThread.PostUi(SyncLocalNetworkGrant); }
+        catch (InvalidOperationException) { }
+    }
+
+    internal LocalNetworkGrantState LocalNetworkGrant { get; } = new();
+
+    internal AppPermissionOverrides AppPermissions { get; } = new();
+
+    internal bool GrantsLocalNetworkUnasked => PermissionNames.GrantsLocalNetworkUnasked(IsDefault, _permissionCheckHandler is not null);
+
+    /// <summary>UI thread: grants Local Network Access on every page of the session while it has no check handler, or
+    /// drops the grant once so the check handler is asked. Closing a page that set the grant drops it for all of them.</summary>
+    internal void SyncLocalNetworkGrant()
+    {
+        if (!IsDefault) return;
+        var pages = WebContents.GetAllWebContents().Where(page => page.Session == this && page.HasBrowser).ToList();
+        switch (LocalNetworkGrant.Sync(GrantsLocalNetworkUnasked, pages.Count > 0))
+        {
+            // A closed page's DevTools session took every override of the context with it, the app's included; one live
+            // page sends it all, since overrides apply to the whole context.
+            case LocalNetworkGrantAction.Grant: pages[0].SendPermissionSteps(); break;
+            case LocalNetworkGrantAction.Reset: pages[0].DropPermissionOverrides(); break;
+        }
+    }
 
     /// <summary>Decides the session's <c>getDisplayMedia()</c> requests, after the permission request handler grants
     /// <c>media</c>: the handler's streams say what is captured; null refuses. With none, every request is refused, as
