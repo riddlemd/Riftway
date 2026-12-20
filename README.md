@@ -186,10 +186,64 @@ dotnet publish -c Release -r osx-arm64 --self-contained \
   -p:RiftwayMacNotaryProfile=<notarytool-profile>      # optional: notarise and staple
 ```
 
+Extra `Info.plist` keys, entitlements and the app icon (Electron's `extendInfo`/`extendHelperInfo`, `mac.entitlements`/
+`mac.entitlementsInherit` and `icon`):
+
+```xml
+<PropertyGroup>
+  <RiftwayMacIcon>build/app.icns</RiftwayMacIcon>                       <!-- Contents/Resources/app.icns + CFBundleIconFile -->
+  <RiftwayMacExtendInfo>build/extend.plist</RiftwayMacExtendInfo>       <!-- keys merged into the main Info.plist -->
+  <RiftwayMacExtendHelperInfo>build/helper.plist</RiftwayMacExtendHelperInfo>  <!-- ... into every helper's -->
+</PropertyGroup>
+<ItemGroup>
+  <RiftwayMacInfo Include="NSMicrophoneUsageDescription" Value="Records your voice notes" />
+  <RiftwayMacInfo Include="LSUIElement" Value="true" Type="bool" />      <!-- Type: string (default), bool, integer, raw -->
+  <RiftwayMacHelperInfo Include="SomeKey" Value="..." />
+  <RiftwayMacEntitlement Include="com.apple.security.personal-information.location" />   <!-- value true; or Value/Type -->
+  <RiftwayMacHelperEntitlement Include="com.apple.security.network.client" />
+</ItemGroup>
+```
+
+An item replaces a key from the extend file, which replaces Riftway's own default. `RiftwayMacExtendInfo`,
+`RiftwayMacExtendHelperInfo` and `RiftwayMacIcon` must name existing files, and the icon must be an `.icns`; a missing
+file fails the build. `Type` is `string` (the default), `bool` (`Value` is `true`, `false`, `YES` or `NO`, any case),
+`integer` (a whole number) or `raw` (a plist XML fragment); any other `Type`, or a `Value` that doesn't fit its `Type`,
+fails the build with a message naming the item. An entitlement item with a `Value` and no `Type` is a string; with no
+`Value` it is boolean `true`. Values and keys may hold any character except a tab or a newline (both fail the build).
+Backslashes in item values read as `/` (MSBuild path fixing on macOS); put such values in the extend file. A
+`RiftwayMacIcon` that is later removed or renamed leaves the old file in `Contents/Resources` until a clean build (the
+build never deletes there, as the folder can hold the app's own `.icns` files); `CFBundleIconFile` no longer names it.
+When `RiftwayMacIcon` is set, `CFBundleIconFile` is always the icon's file name, even if an item or the extend file sets
+another; the extension may be in any case. `CFBundleExecutable`, `CFBundleIdentifier` and `CFBundlePackageType` always
+keep Riftway's values (`RiftwayMacBundleName`, `RiftwayMacBundleId`, `APPL`; the helpers' own likewise): an item or an
+extend file that sets one is ignored with a build warning, so set the bundle id with `RiftwayMacBundleId`.
+Paths (the extend files, icon, entitlements files, output and intermediate directories) and the signing identity reach
+the build's shell steps as environment variables, so spaces, `$`, quotes and backticks in them are safe. A `;` in a path
+must be written `%3B` in MSBuild text, as MSBuild itself requires, because a bare `;` ends the list item.
+`CFBundleName` and `CFBundleDisplayName` can be overridden. A `RiftwayMacEntitlement` item is ignored, with a warning,
+when `RiftwayMacEntitlements` names a file (likewise the helper pair).
+
+The main `Info.plist` always ships Electron's default usage strings (`NSMicrophoneUsageDescription`,
+`NSCameraUsageDescription`, `NSAudioCaptureUsageDescription`, `NSBluetoothAlwaysUsageDescription`,
+`NSBluetoothPeripheralUsageDescription`); override them with your own wording. Under the hardened runtime, microphone or
+camera capture without `com.apple.security.device.audio-input` / `.camera` fails silently (the user is never asked), so a
+signed bundle whose main `Info.plist` has the microphone or audio capture string gets `audio-input` on the app and the
+plain helper (`<exe> Helper.app`), and the camera string gets `camera`; macOS still asks the user. As the default usage
+strings are always present, every signed app gets both entitlements unless it sets `RiftwayMacAutoEntitlements=false`
+(compared without regard to case). The GPU, Renderer, Plugin and Alerts helpers don't get them automatically, as with
+Electron's default signing (`@electron/osx-sign`); `RiftwayMacHelperEntitlement` adds an entitlement to all helpers.
+Entitlement items are merged into copies of the default files; a file named by
+`RiftwayMacEntitlements`/`RiftwayMacHelperEntitlements` is used as is. Items, extend files, entitlement items and the icon
+need a macOS host (`plutil`, `PlistBuddy`, `codesign`): on another host a publish for an osx RID writes the default
+plists and warns that they were ignored. `eng/check-macos-bundle-info.sh` builds BlazorSample with the defaults, items,
+extend files, an icon, special characters in values, an intermediate path with a space, auto entitlements off, an
+explicit entitlements file and an unsigned bundle, plus bad inputs that must fail, and asserts the plists and signed
+entitlements; the non-macOS path is only simulated on a Mac.
+
 `RiftwayMacSignIdentity` signs inside out with the hardened runtime (`-` signs ad hoc, for this Mac only);
-`RiftwayMacEntitlements` and `RiftwayMacHelperEntitlements` replace the default entitlements (JIT and unsigned executable
-memory for .NET and V8, library validation off). `RiftwayMacBundleName`, `RiftwayMacBundleId` and `RiftwayMacBundleVersion`
-fill `Info.plist`. A Developer ID-signed app keeps Chromium's cookie key in the real Keychain; unsigned and ad-hoc
+`RiftwayMacEntitlements` and `RiftwayMacHelperEntitlements` replace the default entitlements wholesale (JIT and unsigned
+executable memory for .NET and V8, library validation off). `RiftwayMacBundleName`, `RiftwayMacBundleId` and
+`RiftwayMacBundleVersion` fill `Info.plist`. A Developer ID-signed app keeps Chromium's cookie key in the real Keychain; unsigned and ad-hoc
 builds use Chromium's mock keychain, as their identity changes every build. Stage and pack the runtime on a Mac:
 
 ```sh
