@@ -20,6 +20,13 @@ contextBridge.exposeInMainWorld('api', {
     ipcRenderer.on('tick', (_event, value) => callback(value));
     ipcRenderer.send('subscribe');
   },
+  filePath: (file) => riftway.webUtils.getPathForFile(file),
+  // The bridge copies a File from another realm into a plain object, so the iframe realm is made in this world.
+  filePathOfOtherRealmFile: () => {
+    const frame = document.body.appendChild(document.createElement('iframe'));
+    return riftway.webUtils.getPathForFile(new frame.contentWindow.File(['x'], 'x.txt'));
+  },
+  attachFiles: () => ipcRenderer.invoke('attach-files'),
   report: (results) => ipcRenderer.invoke('report', results),
 
   hold: (fn) => { held = fn; },

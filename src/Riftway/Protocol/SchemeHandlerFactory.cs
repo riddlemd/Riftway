@@ -65,7 +65,9 @@ internal sealed unsafe class SchemeHandlerFactory
             if (IsBypassed(url)) return null;
             var owner = NativeObject.Owner<SchemeHandlerFactory>(self);
             if (owner._accepts is not null && !owner._accepts(url)) return null;
-            return new ResourceHandler(Snapshot(request), owner._handler).Native;
+            // CEF's browser is only borrowed here; its id names the page without keeping the native object.
+            var page = browser is null ? null : WebContents.FromBrowserId(browser->get_identifier(browser));
+            return new ResourceHandler(Snapshot(request, page), owner._handler).Native;
         }
         catch (Exception e)
         {
@@ -80,7 +82,7 @@ internal sealed unsafe class SchemeHandlerFactory
         }
     }
 
-    private static ProtocolRequest Snapshot(cef_request_t* request)
+    private static ProtocolRequest Snapshot(cef_request_t* request, WebContents? page)
     {
         var url = CefString.ReadUserFree(request->get_url(request));
         var method = CefString.ReadUserFree(request->get_method(request));
@@ -143,6 +145,6 @@ internal sealed unsafe class SchemeHandlerFactory
             NativeObject.Release(postData);
         }
 
-        return new ProtocolRequest(url, method, referrer.Length == 0 ? null : referrer, headers, body, files);
+        return new ProtocolRequest(url, method, referrer.Length == 0 ? null : referrer, headers, body, files) { Page = page };
     }
 }

@@ -68,6 +68,9 @@ public sealed class ProtocolRequest
     /// <summary>Paths of files uploaded as part of the body.</summary>
     public IReadOnlyList<string> UploadFiles { get; }
 
+    // The page whose browser sent the request; null when CEF gave no browser or none is known.
+    internal WebContents? Page { get; init; }
+
     /// <summary>The body decoded as UTF-8, or null when there is none.</summary>
     public string? BodyText => Body is null ? null : Encoding.UTF8.GetString(Body);
 }

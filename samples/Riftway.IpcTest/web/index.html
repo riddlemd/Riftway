@@ -1,11 +1,18 @@
 <!doctype html>
 <meta charset="utf-8">
 <title>Riftway IPC test</title>
+<input type="file" id="picker">
 <pre id="out">running…</pre>
 <script>
   // Captured before any await: contextBridge exposures must exist before page scripts run.
   const exposedAtStart = typeof window.api === 'object';
   const results = [];
+  // Files the host hands the page through DevTools, as a picker and a drop would; read at once, as an app would.
+  const fileSeen = { picked: undefined, dropped: undefined };
+  let pickedFile;
+  document.getElementById('picker').addEventListener('change', (e) => { pickedFile = e.target.files[0]; fileSeen.picked = api.filePath(pickedFile); });
+  document.addEventListener('dragover', (e) => e.preventDefault());
+  document.addEventListener('drop', (e) => { e.preventDefault(); fileSeen.dropped = [...e.dataTransfer.files].map((f) => api.filePath(f)); });
   const check = (name, pass, detail) => results.push({ name, pass: !!pass, detail: String(detail ?? '') });
 
   // Electron's proxied function keeps its original alive only while the proxy is reachable. gc() is V8's, from the
@@ -100,6 +107,24 @@
       new Promise((resolve) => setTimeout(() => resolve('timeout'), 5000)),
     ]);
     check('send + webContents.send + callback', tick === 42, tick);
+
+    const [pickedPath, droppedPath] = await api.attachFiles();
+    for (let i = 0; i < 100 && (fileSeen.picked === undefined || fileSeen.dropped === undefined); i++) await new Promise((r) => setTimeout(r, 50));
+    check('webUtils.getPathForFile: a file picked in <input type=file> gives its absolute path', fileSeen.picked === pickedPath, fileSeen.picked);
+    check('webUtils.getPathForFile: a dropped file gives its absolute path', JSON.stringify(fileSeen.dropped) === JSON.stringify([droppedPath]), JSON.stringify(fileSeen.dropped));
+    check('webUtils.getPathForFile: a File built in script gives ""', api.filePath(new File(['x'], 'x.txt')) === '', api.filePath(new File(['x'], 'x.txt')));
+    const thrown = (fn) => { try { fn(); return undefined; } catch (e) { return e; } };
+    const notFile = thrown(() => api.filePath({}));
+    check('webUtils.getPathForFile: a non-File throws TypeError', notFile instanceof TypeError && /expected to receive a File object/.test(notFile.message), notFile);
+    const otherRealm = thrown(() => api.filePathOfOtherRealmFile());
+    check('webUtils.getPathForFile: a File from an iframe realm is accepted', otherRealm === undefined && api.filePathOfOtherRealmFile() === '', otherRealm ?? api.filePathOfOtherRealmFile());
+    // The page's own world has no secret registered, so a guessed one must not read a path.
+    const guess = new FormData();
+    guess.append('secret', 'guess');
+    guess.append('file', pickedFile);
+    // Only the host's own 403 counts as a refusal; a network error proves nothing about the guard.
+    const guessed = await fetch('riftway-ipc://sync/file-path', { method: 'POST', body: guess }).then((r) => r.status, (e) => 'network error: ' + e.message);
+    check('webUtils: main-world script with a guessed secret gets 403', guessed === 403, guessed);
 
     await bridgeLifetime();
 

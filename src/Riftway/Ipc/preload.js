@@ -306,6 +306,25 @@
     },
   });
 
+  // CEF gives a page's V8 no path on a File, so it is uploaded to Riftway's scheme, where the main process reads the
+  // file element Chromium sends for an OS-backed File; the secret is a form field to keep it out of console errors.
+  // A refusal (403) means this document's registration never arrived, so later calls skip the 2 s the host waits for it.
+  let filePathRefused = false;
+  const webUtils = Object.freeze({
+    getPathForFile(file) {
+      if (Object.prototype.toString.call(file) !== '[object File]') throw new TypeError('getPathForFile expected to receive a File object but one was not provided');
+      if (filePathRefused) return '';
+      const form = new FormData();
+      form.append('secret', syncSecret);
+      form.append('file', file);
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', 'riftway-ipc://sync/file-path', false);
+      try { xhr.send(form); } catch { return ''; }
+      if (xhr.status === 403) filePathRefused = true;
+      return xhr.status === 200 ? JSON.parse(xhr.responseText).path : '';
+    },
+  });
+
   const webFrameCall = (op, data) => new Promise((resolve, reject) => {
     const id = nextInvokeId++;
     pendingInvokes.set(id, { resolve, reject });
@@ -360,5 +379,5 @@
     get frameToken() { return frameToken; },
   });
 
-  Object.defineProperty(globalThis, 'riftway', { value: Object.freeze({ ipcRenderer, contextBridge, webFrame }) });
+  Object.defineProperty(globalThis, 'riftway', { value: Object.freeze({ ipcRenderer, contextBridge, webFrame, webUtils }) });
 })();
