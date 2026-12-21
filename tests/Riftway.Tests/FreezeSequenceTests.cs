@@ -144,7 +144,11 @@ public sealed class FreezeSequenceTests
     {
         // Given
         var unobserved = new List<Exception>();
-        void OnUnobserved(object? sender, UnobservedTaskExceptionEventArgs e) => unobserved.Add(e.Exception);
+        // The event is process-wide: other tests' dropped tasks raise it too, so only this test's fault counts.
+        void OnUnobserved(object? sender, UnobservedTaskExceptionEventArgs e)
+        {
+            if (e.Exception.Flatten().InnerExceptions.Any(inner => inner.Message == "no capture")) lock (unobserved) unobserved.Add(e.Exception);
+        }
         TaskScheduler.UnobservedTaskException += OnUnobserved;
         try
         {
