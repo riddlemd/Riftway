@@ -95,7 +95,7 @@ static class ViewAnchorChecks
         }
 
         // On top: an occluded window's pages go hidden and stop painting, which the screen pixels need.
-        var host = new BrowserWindow(new BrowserWindowOptions { Title = "Riftway anchor test", Width = 800, Height = 600, BackgroundColor = "#ff00ff", AlwaysOnTop = true });
+        var host = new BrowserWindow(new BrowserWindowOptions { Title = "Riftway anchor test", Width = 800, Height = 600, UseContentSize = true, BackgroundColor = "#ff00ff", AlwaysOnTop = true });
         var guest = new WebContentsView(new WebContentsViewOptions { WebPreferences = new WebPreferences { Partition = "persist:riftway-anchor-test" } });
         var contentsGuest = new WebContentsView();
         var absGuest = new WebContentsView();
@@ -373,7 +373,7 @@ static class ViewAnchorChecks
         // A view follows one element at a time, in this window or another.
         var twice = Record.Exception(() => host.AttachViewToElement(guest, "preview"));
         check("attaching a view that already has a live attachment throws InvalidOperationException", twice is InvalidOperationException, twice?.GetType().Name ?? "no exception");
-        var host2 = new BrowserWindow(new BrowserWindowOptions { Title = "Riftway anchor test 2", Width = 800, Height = 600, BackgroundColor = "#ff00ff", AlwaysOnTop = true });
+        var host2 = new BrowserWindow(new BrowserWindowOptions { Title = "Riftway anchor test 2", Width = 800, Height = 600, UseContentSize = true, BackgroundColor = "#ff00ff", AlwaysOnTop = true });
         await Loaded("the second host page loads", host2.LoadFile(hostFile));
         var elsewhere = Record.Exception(() => host2.AttachViewToElement(guest, "preview"));
         check("attaching it to another window throws too, and the first attachment keeps the view",
