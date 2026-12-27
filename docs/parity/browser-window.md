@@ -300,7 +300,7 @@ Parameters in brackets are optional in Electron. `webContents` members are in [w
 | `safeDialogsMessage` | `SafeDialogsMessage` | done | Empty or null keeps Electron's label. |
 | `disableDialogs` | `DisableDialogs` | done |  |
 | `navigateOnDragDrop` | — | missing | Chromium's default (drops can navigate) stands; CEF cannot set it (W61). |
-| `autoplayPolicy` | — | missing | Process-wide in CEF (W13). |
+| `autoplayPolicy` | — | missing | Process-wide in CEF (W13): `app.CommandLine.AppendSwitch("autoplay-policy", "no-user-gesture-required")` before `Run` applies one policy to every window. |
 | `disableHtmlFullscreenWindowResize` | `DisableHtmlFullscreenWindowResize` | partial | False only, Electron's default; true throws (W64). |
 | `accessibleTitle` | `BaseWindowOptions.AccessibleTitle` | partial | macOS: VoiceOver reads it; Windows/Linux stored only (W58). |
 | `spellcheck` | — | missing | No per-page switch in CEF (E22); the session's `SetSpellCheckerEnabled` covers every page. |
