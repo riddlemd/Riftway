@@ -1219,16 +1219,26 @@ async Task WindowsDisplayAsync(BrowserWindow win)
         $"{Describe(p => p.Display.Label)} vs WMI [{string.Join(", ", wmiNames)}]");
     Check("Windows: Display.DisplayFrequency is EnumDisplaySettings' dmDisplayFrequency", probes.All(p => p.Display.DisplayFrequency == p.Monitor.Frequency && p.Monitor.Frequency > 0),
         Describe(p => $"{p.Display.DisplayFrequency} vs {p.Monitor.Frequency}"));
-    var wmiRates = WindowsDisplayProbe.Wmi("Get-CimInstance Win32_VideoController | ForEach-Object { $_.CurrentRefreshRate }");
+    // WMI lists every adapter in the machine, and over Remote Desktop that includes the console's GPU, whose displays are
+    // not this session's: only adapters driving one of the session's displays count.
+    var wmiAdapters = WindowsDisplayProbe.Wmi("Get-CimInstance Win32_VideoController | ForEach-Object { $_.Name + '|' + $_.CurrentRefreshRate }")
+        .Select(line => (Name: line[..Math.Max(0, line.LastIndexOf('|'))], Rate: line[(line.LastIndexOf('|') + 1)..])).ToList();
+    var wmiRates = wmiAdapters.Where(a => probes.Any(p => p.Monitor.Adapter == a.Name)).Select(a => a.Rate).ToList();
     // WMI has one rate per adapter, not per monitor, so with more monitors than adapters some displays have none there.
     Check("Windows: the refresh rates agree with WMI's Win32_VideoController.CurrentRefreshRate",
         wmiRates.Any(r => r is not ("" or "0")) && wmiRates.Where(r => r is not ("" or "0")).All(r => probes.Any(p => p.Display.DisplayFrequency.ToString(System.Globalization.CultureInfo.InvariantCulture) == r)),
-        $"{Describe(p => p.Display.DisplayFrequency)} vs WMI [{string.Join(", ", wmiRates)}]");
+        $"{Describe(p => $"{p.Display.DisplayFrequency} on '{p.Monitor.Adapter}'")} vs WMI [{string.Join(", ", wmiAdapters.Select(a => $"{a.Name}: {a.Rate}"))}]");
     Check("Windows: Display.Internal marks the first internal or embedded output (DisplayConfig output technology)",
         probes.All(p => p.Display.Internal == (firstInternal is not null && p.Display.Id == firstInternal.Id)), Describe(p => $"{p.Display.Internal} tech 0x{p.Monitor.OutputTechnology:X}"));
-    var wmiTech = WindowsDisplayProbe.Wmi("Get-CimInstance -Namespace root/wmi -ClassName WmiMonitorConnectionParams | ForEach-Object { [uint32]$_.VideoOutputTechnology }");
+    // Over Remote Desktop WMI also lists the console's monitors (a laptop's own panel among them): only the monitors
+    // behind this session's displays count, and each of those must be found there.
+    var wmiMonitors = WindowsDisplayProbe.Wmi("Get-CimInstance -Namespace root/wmi -ClassName WmiMonitorConnectionParams | ForEach-Object { $_.InstanceName + '|' + [uint32]$_.VideoOutputTechnology }")
+        .Select(line => (Instance: line[..Math.Max(0, line.LastIndexOf('|'))], Technology: line[(line.LastIndexOf('|') + 1)..])).ToList();
+    var wmiTech = wmiMonitors.Where(w => probes.Any(p => WindowsDisplayProbe.IsMonitor(p.Monitor.DevicePath, w.Instance))).Select(w => w.Technology).ToList();
     Check("Windows: an internal display exactly when WMI reports an internal or embedded connection",
-        displays.Any(d => d.Internal) == wmiTech.Any(t => uint.TryParse(t, out var v) && InternalTech(v)), $"[{string.Join(", ", wmiTech)}]");
+        probes.All(p => wmiMonitors.Any(w => WindowsDisplayProbe.IsMonitor(p.Monitor.DevicePath, w.Instance)))
+        && displays.Any(d => d.Internal) == wmiTech.Any(t => uint.TryParse(t, out var v) && InternalTech(v)),
+        $"{Describe(p => p.Monitor.DevicePath)} vs WMI [{string.Join(", ", wmiMonitors.Select(w => $"{w.Instance}: {w.Technology}"))}]");
     Check("Windows: Display.NativeOrigin is the monitor's pixel origin over its scale, floored",
         probes.All(p => p.Display.NativeOrigin == new Point((int)Math.Floor(p.Monitor.Left / p.Display.ScaleFactor), (int)Math.Floor(p.Monitor.Top / p.Display.ScaleFactor))),
         Describe(p => $"{p.Display.NativeOrigin} from ({p.Monitor.Left},{p.Monitor.Top}) at {p.Display.ScaleFactor}"));
@@ -5140,9 +5150,12 @@ async Task ShellAsync()
     var pickersBefore = OpenWith();
     var unknown = Shell.OpenExternalAsync("riftway-no-such-scheme:hello");
     var picker = Eventually(() => OpenWith().Except(pickersBefore).Any(), TimeSpan.FromSeconds(10));
-    foreach (var id in OpenWith().Except(pickersBefore)) try { System.Diagnostics.Process.GetProcessById(id).Kill(); } catch (Exception) { }
+    // Dismissed as a user would (WM_CLOSE): killing the picker mid-call made the shell's call fail with RPC errors
+    // ("The RPC server is unavailable") or hang, none of which Electron's call sees when the user closes the dialog.
+    foreach (var id in OpenWith().Except(pickersBefore)) WindowsShell.CloseWindowsOf(id);
     Exception? refused = null;
     try { if (await Task.WhenAny(unknown, Task.Delay(10000)) == unknown) await unknown; else refused = new TimeoutException("still waiting"); } catch (Exception e) { refused = e; }
+    foreach (var id in OpenWith().Except(pickersBefore)) try { System.Diagnostics.Process.GetProcessById(id).Kill(); } catch (Exception) { }
     Check("OpenExternalAsync of a scheme with no handler hands it to the shell, which offers to pick an app", picker && refused is null, $"picker={picker} {refused?.Message}");
     refused = null;
     pickersBefore = OpenWith();

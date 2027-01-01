@@ -3,7 +3,8 @@ using System.Runtime.InteropServices;
 /// <summary>Reads monitors back from Windows on the test's side, without Riftway: GDI, DisplayConfig and WMI. Windows only.</summary>
 static unsafe class WindowsDisplayProbe
 {
-    internal sealed record Monitor(string Device, int Left, int Top, int Right, int Bottom, int Frequency, string? EdidName, uint? OutputTechnology, string? IccPath);
+    internal sealed record Monitor(string Device, int Left, int Top, int Right, int Bottom, int Frequency, string? EdidName, uint? OutputTechnology, string? IccPath,
+        string Adapter, string? DevicePath);
 
     /// <summary>The monitor under a point in physical pixels.</summary>
     internal static Monitor At(int x, int y)
@@ -19,15 +20,45 @@ static unsafe class WindowsDisplayProbe
             *(ushort*)(m + 68) = 220; // dmSize
             frequency = EnumDisplaySettingsW(info.Device, -1, m) != 0 ? *(int*)(m + 184) : 0; // dmDisplayFrequency
         }
-        var (name, technology) = TargetFor(device);
-        return new Monitor(device, info.Left, info.Top, info.Right, info.Bottom, frequency, name, technology, IccPath(info.Device));
+        var (name, technology, path) = TargetFor(device);
+        return new Monitor(device, info.Left, info.Top, info.Right, info.Bottom, frequency, name, technology, IccPath(info.Device), AdapterOf(device), path);
     }
 
-    // QDC_ONLY_ACTIVE_PATHS, then the path whose source GDI name is the device; its target's EDID name and output technology.
-    private static (string? Name, uint? Technology) TargetFor(string device)
+    /// <summary>Whether a WMI monitor instance (<c>DISPLAY\ABC1234\4&amp;...&amp;UID4352_0</c>) is the monitor behind a
+    /// DisplayConfig device path (<c>\\?\DISPLAY#ABC1234#4&amp;...&amp;UID4352#{guid}</c>).</summary>
+    internal static bool IsMonitor(string? devicePath, string wmiInstance)
+    {
+        var end = wmiInstance.LastIndexOf('_');
+        var key = (end > 0 ? wmiInstance[..end] : wmiInstance).Replace('\\', '#');
+        return devicePath is not null && key.Length > 0 && devicePath.Contains(key + "#", StringComparison.OrdinalIgnoreCase);
+    }
+
+    // The adapter's DeviceString, which is WMI's Win32_VideoController.Name for the same adapter.
+    private static string AdapterOf(string device)
+    {
+        var entry = new DisplayDevice { Size = (uint)sizeof(DisplayDevice) };
+        for (uint i = 0; EnumDisplayDevicesW(null, i, &entry, 0) != 0; i++, entry = new DisplayDevice { Size = (uint)sizeof(DisplayDevice) })
+            if (new string(entry.DeviceName) == device) return new string(entry.DeviceString);
+        return "";
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DisplayDevice
+    {
+        public uint Size;
+        public fixed char DeviceName[32];
+        public fixed char DeviceString[128];
+        public uint StateFlags;
+        public fixed char DeviceId[128];
+        public fixed char DeviceKey[128];
+    }
+
+    // QDC_ONLY_ACTIVE_PATHS, then the path whose source GDI name is the device; its target's EDID name, output technology
+    // and monitor device path.
+    private static (string? Name, uint? Technology, string? Path) TargetFor(string device)
     {
         uint paths, modes;
-        if (GetDisplayConfigBufferSizes(2, &paths, &modes) != 0) return (null, null);
+        if (GetDisplayConfigBufferSizes(2, &paths, &modes) != 0) return (null, null, null);
         var pathData = new byte[paths * 72];
         var modeData = new byte[modes * 64];
         var source = stackalloc byte[84];
@@ -35,7 +66,7 @@ static unsafe class WindowsDisplayProbe
         fixed (byte* p = pathData)
         fixed (byte* m = modeData)
         {
-            if (QueryDisplayConfig(2, &paths, p, &modes, m, null) != 0) return (null, null);
+            if (QueryDisplayConfig(2, &paths, p, &modes, m, null) != 0) return (null, null, null);
             for (var i = 0; i < paths; i++)
             {
                 var path = p + 72 * i;
@@ -46,12 +77,12 @@ static unsafe class WindowsDisplayProbe
                 new Span<byte>(target, 420).Clear();
                 *(int*)target = 2; *(int*)(target + 4) = 420; // DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME
                 *(long*)(target + 8) = *(long*)(path + 20); *(uint*)(target + 16) = *(uint*)(path + 28);
-                if (DisplayConfigGetDeviceInfo(target) != 0) return (null, *(uint*)(path + 36));
+                if (DisplayConfigGetDeviceInfo(target) != 0) return (null, *(uint*)(path + 36), null);
                 var fromEdid = (*(uint*)(target + 20) & 1) != 0;
-                return (fromEdid ? new string((char*)(target + 36)) : "", *(uint*)(path + 36));
+                return (fromEdid ? new string((char*)(target + 36)) : "", *(uint*)(path + 36), new string((char*)(target + 164)));
             }
         }
-        return (null, null);
+        return (null, null, null);
     }
 
     private static string? IccPath(char* device)
@@ -193,6 +224,7 @@ static unsafe class WindowsDisplayProbe
     [DllImport("user32.dll")] private static extern nint MonitorFromPoint(Pt point, uint flags);
     [DllImport("user32.dll")] private static extern int GetMonitorInfoW(nint monitor, MonitorInfoEx* info);
     [DllImport("user32.dll")] private static extern int EnumDisplaySettingsW(char* device, int mode, byte* devMode);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int EnumDisplayDevicesW(string? device, uint index, DisplayDevice* entry, uint flags);
     [DllImport("user32.dll")] private static extern int GetDisplayConfigBufferSizes(uint flags, uint* paths, uint* modes);
     [DllImport("user32.dll")] private static extern int QueryDisplayConfig(uint flags, uint* paths, byte* pathData, uint* modes, byte* modeData, void* topology);
     [DllImport("user32.dll")] private static extern int DisplayConfigGetDeviceInfo(byte* header);

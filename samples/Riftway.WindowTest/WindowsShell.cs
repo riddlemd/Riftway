@@ -898,6 +898,26 @@ static unsafe class WindowsShell
         return items;
     }
 
+    /// <summary>Posts <c>WM_CLOSE</c> to every visible top-level window of a process, as clicking its close button would.</summary>
+    internal static void CloseWindowsOf(int processId)
+    {
+        s_closeProcessId = processId;
+        _ = EnumWindows(&CloseIfOwned, 0);
+    }
+
+    private static int s_closeProcessId;
+
+    [UnmanagedCallersOnly]
+    private static int CloseIfOwned(nint hwnd, nint lParam)
+    {
+        uint pid;
+        _ = GetWindowThreadProcessId(hwnd, &pid);
+        if (pid == (uint)s_closeProcessId && IsWindowVisible(hwnd) != 0) _ = PostMessageW(hwnd, 0x0010 /* WM_CLOSE */, 0, 0);
+        return 1;
+    }
+
+    [DllImport("user32.dll")] private static extern int EnumWindows(delegate* unmanaged<nint, nint, int> callback, nint lParam);
+
     /// <summary>Posts a key to a window, as a menu's loop reads keys from its thread's queue.</summary>
     internal static void PostKey(nint hwnd, int virtualKey)
     {
