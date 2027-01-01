@@ -15,11 +15,11 @@ var app = RiftwayApp.Create("Riftway.WindowTest");
 var debugPort = FreePort();
 app.CommandLine.AppendSwitch("remote-debugging-port", debugPort.ToString());
 var failures = -1;
-// `--only view-anchor` runs that group of checks alone, then quits.
+// `--only view-anchor` (or normal-bounds) runs that group of checks alone, then quits.
 var only = args.SkipWhile(a => a != "--only").Skip(1).FirstOrDefault();
-if (args.Contains("--only") && only != ViewAnchorChecks.Name)
+if (args.Contains("--only") && only != ViewAnchorChecks.Name && only != NormalBoundsChecks.Name)
 {
-    Console.Error.WriteLine($"Unknown --only value '{only}'; known: {ViewAnchorChecks.Name}");
+    Console.Error.WriteLine($"Unknown --only value '{only}'; known: {ViewAnchorChecks.Name}, {NormalBoundsChecks.Name}");
     return 2;
 }
 var results = new List<string>();
@@ -75,9 +75,10 @@ static bool Eventually(Func<bool> condition, TimeSpan timeout)
 async Task RunAsync(BrowserWindow win, BrowserWindow simple)
 {
     await Task.Delay(1000);
-    if (only == ViewAnchorChecks.Name)
+    if (only == ViewAnchorChecks.Name || only == NormalBoundsChecks.Name)
     {
-        await ViewAnchorChecks.RunAsync((name, pass, detail) => Check(name, pass, detail), step);
+        if (only == ViewAnchorChecks.Name) await ViewAnchorChecks.RunAsync((name, pass, detail) => Check(name, pass, detail), step);
+        else await NormalBoundsChecks.RunAsync((name, pass, detail) => Check(name, pass, detail), step);
         failures = results.Count(r => r.StartsWith("FAIL", StringComparison.Ordinal));
         app.Quit();
         return;

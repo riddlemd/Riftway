@@ -249,7 +249,10 @@ public unsafe partial class BaseWindow
     private MacKiosk? _macKiosk;
     // Electron's layered_: once given an opacity, the window stays layered when click-through ends.
     private bool _layered;
-    private Rectangle _normalBounds;
+    // macOS zooms and unzooms through frames that still count as normal; elsewhere a change is final at once.
+    private readonly NormalBoundsTracker _normalBounds = OperatingSystem.IsMacOS()
+        ? new(TimeSpan.FromMilliseconds(500), TimeSpan.FromSeconds(2))
+        : new(TimeSpan.Zero, TimeSpan.Zero);
     private TitleBarOverlayView? _titleBarOverlay;
     private IReadOnlyList<DraggableRegion> _pageRegions = [];
     // Whether the app means the window to be shown; CEF activates windows that are not.
@@ -716,6 +719,7 @@ public unsafe partial class BaseWindow
         if (!_transparent)
         {
             var wasVisible = w->@base.@base.is_visible(&w->@base.@base) != 0;
+            HoldNormalBounds(w);
             w->maximize(w);
             if (!WindowStateRules.MaximizeShows(wasVisible, OperatingSystem.IsMacOS())) return;
             // Electron's Views Maximize shows a hidden window maximized, and says so; CEF's leaves it hidden.
@@ -773,7 +777,11 @@ public unsafe partial class BaseWindow
     }
 
     /// <summary>Minimizes the window. Electron's <c>win.minimize()</c>.</summary>
-    public void Minimize() => Command(w => w->minimize(w));
+    public void Minimize() => Command(w =>
+    {
+        HoldNormalBounds(w);
+        w->minimize(w);
+    });
 
     /// <summary>Restores the window from minimized. Electron's <c>win.restore()</c>.</summary>
     public void Restore() => Command(w =>
@@ -822,6 +830,7 @@ public unsafe partial class BaseWindow
         // Off macOS the transition ends inside set_fullscreen, so the flag covers exactly this call, even one a handler
         // made above, and cannot outlive a call that changed nothing.
         _fullScreenAnnounced = announced;
+        if (flag) HoldNormalBounds(w);
         w->set_fullscreen(w, flag ? 1 : 0);
         _fullScreenAnnounced = false;
     }
@@ -1079,10 +1088,22 @@ public unsafe partial class BaseWindow
         // MonitorFromWindow gives Electron's ScreenToDIPRect for an iconic window.
         if (OperatingSystem.IsWindows() && WindowsWindowStyle.GetNormalBounds(Hwnd(w)) is var (x, y, width, height))
             return Screen.ScreenToDipRect(null, new Rectangle(x, y, width, height));
-        return IsNormal(w) ? ToRectangle(w->@base.@base.get_bounds_in_screen(&w->@base.@base)) : _normalBounds;
+        return IsNormal(w) ? ToRectangle(w->@base.@base.get_bounds_in_screen(&w->@base.@base)) : _normalBounds.Value;
     }, default);
 
     private static bool IsNormal(cef_window_t* w) => w->is_maximized(w) == 0 && w->is_minimized(w) == 0 && w->is_fullscreen(w) == 0;
+
+    private static TimeSpan Now => TimeSpan.FromMilliseconds(Environment.TickCount64);
+
+    // macOS also animates into full screen before it reports it.
+    private bool CountsAsNormal(cef_window_t* w) => IsNormal(w) && !(OperatingSystem.IsMacOS() && _fullscreenTransitioning);
+
+    // Before a state change the app asks for: the bounds to come back to are the ones the window has now, as
+    // Electron's NativeWindowMac::Maximize records its frame before it zooms.
+    private void HoldNormalBounds(cef_window_t* w)
+    {
+        if (CountsAsNormal(w)) _normalBounds.Hold(ToRectangle(w->@base.@base.get_bounds_in_screen(&w->@base.@base)), Now);
+    }
 
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
     private void ApplyWindowsStyles(cef_window_t* w)
@@ -1687,7 +1708,7 @@ public unsafe partial class BaseWindow
         // After the size and position options, before full screen and the show, as Electron's InitFromOptions.
         RestoreWindowState(window);
         // OnBoundsChanged ignores bounds set before _window exists, and a window maximized on its first show is never normal.
-        _normalBounds = OuterBoundsOn(window);
+        _normalBounds.Set(OuterBoundsOn(window));
         SaveWindowState(window);
         ApplyLinuxEnabled();
         // Electron applies fullscreenable before restoring a display mode and the initial full screen, which it refuses.
@@ -1808,6 +1829,7 @@ public unsafe partial class BaseWindow
     {
         if (_window is null) return;
         if (OperatingSystem.IsWindows()) PassMaximizeHitTests(_window);
+        _normalBounds.Tick(CountsAsNormal(_window), Now);
         RaiseStateChanges();
         CefThread.PostUiDelayed(PollState, s_statePoll);
     }
@@ -1817,7 +1839,7 @@ public unsafe partial class BaseWindow
         var bounds = ToRectangle(rect);
         var previous = _lastBounds;
         _lastBounds = bounds;
-        if (_window is not null && IsNormal(_window)) _normalBounds = bounds;
+        if (_window is not null) _normalBounds.Changed(bounds, CountsAsNormal(_window), Now);
         if (bounds.X != previous.X || bounds.Y != previous.Y) Moved?.Invoke(this, EventArgs.Empty);
         if (bounds.Width != previous.Width || bounds.Height != previous.Height)
         {

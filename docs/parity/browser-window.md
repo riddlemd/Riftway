@@ -348,7 +348,7 @@ Parameters in brackets are optional in Electron. `webContents` members are in [w
 | `getBackgroundColor()` | `GetBackgroundColor` | done |  |
 | `setContentBounds(bounds, animate)` | `SetContentBounds` | partial | macOS `animate` through `setFrame:display:animate:`, raised to the minimum size, lowered to the maximum and skipped in full screen, as Electron; landing where asked passes on screen (macOS 26), the clamps and the full-screen skip unchecked; ignored elsewhere, as Electron. |
 | `getContentBounds()` | `GetContentBounds` | done |  |
-| `getNormalBounds()` | `GetNormalBounds` | done | Windows: `GetWindowPlacement`; elsewhere the last bounds seen while normal. |
+| `getNormalBounds()` | `GetNormalBounds` | done | Windows: `GetWindowPlacement`; elsewhere the last bounds seen while normal. macOS: the bounds before `Maximize()`/`Minimize()`, and otherwise bounds that stood for half a second, so the frames of a zoom animation never count. |
 | `setEnabled(enable)` | `SetEnabled` | partial | macOS a half-transparent sheet, as Electron; Windows `EnableWindow`, kept disabled under a shown modal; Linux an X11 input cover and dropped keys, the pointer crossing in or out still reaching the page (W5); stored only on macOS (W43). |
 | `isEnabled()` | `IsEnabled` | partial | Windows `IsWindowEnabled`; Linux the state Electron keeps (disabled by `SetEnabled(false)` or a shown modal child); macOS no attached sheet, as Electron. |
 | `setSize(width, height, animate)` | `SetSize` | partial | macOS `animate` through `setFrame:display:animate:`, raised to the minimum size, lowered to the maximum and skipped in full screen, as Electron; landing where asked passes on screen (macOS 26), the clamps and the full-screen skip unchecked; ignored elsewhere, as Electron. |
