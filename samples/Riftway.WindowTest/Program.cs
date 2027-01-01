@@ -22,6 +22,13 @@ if (args.Contains("--only") && only != ViewAnchorChecks.Name)
     Console.Error.WriteLine($"Unknown --only value '{only}'; known: {ViewAnchorChecks.Name}");
     return 2;
 }
+// A Windows Security dialog (Windows Firewall's prompt from an earlier run's WebRTC checks, a credential prompt) holds
+// the foreground until someone answers it, so the focus, pixel and real-input checks would all fail behind it.
+if (OperatingSystem.IsWindows() && WindowsShell.SystemDialogTitle() is { } blocking)
+{
+    Console.WriteLine($"RESULT: did not start: the Windows Security dialog '{blocking}' is open; answer it, then run again");
+    return -1;
+}
 var results = new List<string>();
 var step = TimeSpan.FromSeconds(5);
 var simpleReady = false;

@@ -16,12 +16,14 @@ static class WebContentsRowsTest
         await OpenerAsync(check, step);
         await SavePageAsync(check);
         await PrintToPdfAsync(check);
-        await WebRtcAsync(check);
         await ImageAnimationAsync(check);
         await AdditionalArgumentsAsync(check);
         await CaretBrowsingAsync(check);
         await SharedWorkersAsync(check, debugPort);
         await CloseUnstartedAsync(check, step);
+        // Last: on Windows the first UDP gathering from a new exe path raises Windows Firewall's prompt, which takes the
+        // foreground and stays until answered, failing every focus, pixel and real-input check that runs after it.
+        await WebRtcAsync(check);
     }
 
     // Electron's webContents.close() on a view never added to a window: 'destroyed' once on a later task, isDestroyed,

@@ -898,6 +898,20 @@ static unsafe class WindowsShell
         return items;
     }
 
+    /// <summary>The title of a visible Windows Security dialog (class <c>Shell_SystemDialog</c>: Windows Firewall's
+    /// prompt, a credential prompt), or null when none is open.</summary>
+    internal static string? SystemDialogTitle()
+    {
+        for (nint hwnd = 0; (hwnd = FindWindowExW(0, hwnd, "Shell_SystemDialog", null)) != 0;)
+        {
+            if (IsWindowVisible(hwnd) == 0) continue;
+            var title = stackalloc char[256];
+            var length = GetWindowTextW(hwnd, title, 256);
+            return new string(title, 0, Math.Max(0, length));
+        }
+        return null;
+    }
+
     /// <summary>Posts <c>WM_CLOSE</c> to every visible top-level window of a process, as clicking its close button would.</summary>
     internal static void CloseWindowsOf(int processId)
     {
@@ -917,6 +931,7 @@ static unsafe class WindowsShell
     }
 
     [DllImport("user32.dll")] private static extern int EnumWindows(delegate* unmanaged<nint, nint, int> callback, nint lParam);
+    [DllImport("user32.dll")] private static extern int GetWindowTextW(nint hwnd, char* text, int max);
 
     /// <summary>Posts a key to a window, as a menu's loop reads keys from its thread's queue.</summary>
     internal static void PostKey(nint hwnd, int virtualKey)
