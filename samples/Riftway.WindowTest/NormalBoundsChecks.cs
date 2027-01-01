@@ -12,7 +12,12 @@ static class NormalBoundsChecks
 
     internal static async Task RunAsync(CheckFn check, TimeSpan step)
     {
-        var window = new BrowserWindow(new BrowserWindowOptions { Title = "Riftway normal bounds test", X = 120, Y = 140, Width = 1111, Height = 777, BackgroundColor = "#FFFF00" });
+        // Well inside the work area: a window that fills it counts as maximized from the start.
+        var area = Screen.GetPrimaryDisplay().WorkArea;
+        var window = new BrowserWindow(new BrowserWindowOptions
+        {
+            Title = "Riftway normal bounds test", X = area.X + 40, Y = area.Y + 40, Width = area.Width * 3 / 4, Height = area.Height * 3 / 4, BackgroundColor = "#FFFF00",
+        });
         _ = window.LoadUrl("data:text/html,<body style='margin:0;background:%23FFFF00'></body>");
         await Task.Delay(1500);
         var placed = window.GetBounds();
@@ -38,7 +43,7 @@ static class NormalBoundsChecks
             $"maximized={window.IsMaximized} bounds={window.GetBounds()} normal={window.GetNormalBounds()} expected={placed}");
 
         // A move while normal is followed, so the next maximize remembers the new place.
-        var moved = new Rectangle(placed.X + 60, placed.Y + 40, placed.Width - 200, placed.Height - 100);
+        var moved = new Rectangle(placed.X + 30, placed.Y + 20, placed.Width - 120, placed.Height - 80);
         window.SetBounds(moved);
         Wait(() => window.GetBounds() == moved, step);
         window.Maximize();
@@ -67,7 +72,7 @@ static class NormalBoundsChecks
                 $"maximized={window.IsMaximized} bounds={window.GetBounds()} normal={window.GetNormalBounds()} expected={moved}");
 
             // A resize that settled, then AppKit's own minimize: no bounds change comes with it, and Riftway's Minimize is not called.
-            var settled = new Rectangle(moved.X + 30, moved.Y + 20, moved.Width - 50, moved.Height - 50);
+            var settled = new Rectangle(moved.X + 20, moved.Y + 10, moved.Width - 50, moved.Height - 50);
             window.SetBounds(settled);
             Wait(() => window.GetBounds() == settled, step);
             await Task.Delay(1500);
