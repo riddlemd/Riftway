@@ -1015,11 +1015,19 @@ async Task MacDisplayFieldsAsync(Display primary)
         .SelectMany(gpu => gpu.TryGetProperty("spdisplays_ndrvs", out var d) ? d.EnumerateArray() : Enumerable.Empty<System.Text.Json.JsonElement>())
         .FirstOrDefault(d => d.TryGetProperty("spdisplays_main", out var m) && m.GetString() == "spdisplays_yes");
     string Field(string name) => main.ValueKind == System.Text.Json.JsonValueKind.Object && main.TryGetProperty(name, out var v) ? v.GetString() ?? "" : "";
-    Check("macOS: the primary display's id is its CGDirectDisplayID (system_profiler)", Field("_spdisplays_displayID") == primary.Id.ToString(), $"{primary.Id} vs {Field("_spdisplays_displayID")}");
-    Check("macOS: internal matches system_profiler's connection type", primary.Internal == (Field("spdisplays_connection_type") == "spdisplays_internal"), $"{primary.Internal} vs {Field("spdisplays_connection_type")}");
+    // system_profiler lists no display at all for a virtual machine's screen: CoreGraphics answers for it there.
+    var listed = main.ValueKind == System.Text.Json.JsonValueKind.Object;
+    var mainId = MacInterop.CGMainDisplayID();
+    var expectedId = listed ? Field("_spdisplays_displayID") : mainId.ToString();
+    Check("macOS: the primary display's id is its CGDirectDisplayID (system_profiler)", expectedId == primary.Id.ToString(), $"{primary.Id} vs {expectedId} (listed={listed})");
+    var expectedInternal = listed ? Field("spdisplays_connection_type") == "spdisplays_internal" : MacInterop.CGDisplayIsBuiltin(mainId) != 0;
+    Check("macOS: internal matches system_profiler's connection type", primary.Internal == expectedInternal, $"{primary.Internal} vs {expectedInternal} (listed={listed})");
     var hz = System.Text.RegularExpressions.Regex.Match(Field("_spdisplays_resolution"), @"@ ([\d.]+)Hz");
-    Check("macOS: displayFrequency matches system_profiler's refresh rate", hz.Success && Math.Abs(primary.DisplayFrequency - double.Parse(hz.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture)) < 0.01,
-        $"{primary.DisplayFrequency} vs {Field("_spdisplays_resolution")}");
+    // A display mode with no refresh rate of its own (0) is one Chromium reports at 60 Hz.
+    var modeHz = MacInterop.MainDisplayModeRefreshRate();
+    double? expectedHz = hz.Success ? double.Parse(hz.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture) : listed ? null : modeHz > 0 ? modeHz : 60;
+    Check("macOS: displayFrequency matches system_profiler's refresh rate", expectedHz is { } wantHz && Math.Abs(primary.DisplayFrequency - wantHz) < 0.01,
+        $"{primary.DisplayFrequency} vs {expectedHz} (listed={listed}, '{Field("_spdisplays_resolution")}', mode {modeHz})");
     var (label, gray) = Riftway.Cef.CefThread.InvokeOnUi(() => (MacInterop.ScreenName((uint)primary.Id), MacInterop.CGDisplayUsesForceToGray() != 0));
     Check("macOS: label is NSScreen's localizedName", primary.Label.Length > 0 && primary.Label == label, $"{primary.Label} vs {label}");
     Check("macOS: monochrome is CoreGraphics' force-to-gray", primary.Monochrome == gray, primary.Monochrome);
@@ -1619,12 +1627,20 @@ async Task PageEventsAsync()
         $"{string.Join(",", provisional)} / {string.Join(",", failed)}");
     provisional.Clear();
     failed.Clear();
-    _ = w.LoadUrl("http://10.255.255.1/").ContinueWith(_ => { });
+    // A local server that accepts and never answers: the load is certain to be pending when the next one cancels it,
+    // where an unroutable address is refused at once on some networks.
+    using var silent = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+    silent.Start();
+    var held = new System.Collections.Concurrent.ConcurrentBag<System.Net.Sockets.TcpClient>();
+    _ = Task.Run(async () => { try { while (true) held.Add(await silent.AcceptTcpClientAsync()); } catch (Exception) { } });
+    _ = w.LoadUrl($"http://127.0.0.1:{((System.Net.IPEndPoint)silent.LocalEndpoint).Port}/").ContinueWith(_ => { });
     await Task.Delay(300);
     Fires(h => w.WebContents.DidFinishLoad += h, h => w.WebContents.DidFinishLoad -= h, () => w.WebContents.LoadFile(page), step);
     var aborted = Eventually(() => provisional.Contains(-3), step);
     Check("a cancelled load raises DidFailProvisionalLoad (ERR_ABORTED) but not DidFailLoad, as Electron's", aborted && !failed.Contains(-3),
         $"{string.Join(",", provisional)} / {string.Join(",", failed)}");
+    silent.Stop();
+    foreach (var client in held) client.Dispose();
     w.Destroy();
     Directory.Delete(dir, recursive: true);
 }
@@ -2012,7 +2028,7 @@ async Task MacWindowApisAsync()
     var previewing = Eventually(() => PanelVisible(), step);
     w.CloseFilePreview();
     var previewClosed = Eventually(() => !PanelVisible(), step);
-    Check("PreviewFile opens QuickLook and CloseFilePreview closes it (macOS)", previewing && previewClosed, $"opened={previewing} closed={previewClosed}");
+    Check("PreviewFile opens QuickLook and CloseFilePreview closes it (macOS)", previewing && previewClosed, $"opened={previewing} closed={previewClosed} focused={w.IsFocused} appActive={RiftwayApp.Current.IsActive()}");
     File.Delete(previewPath);
     var screenHeight = Screen.GetPrimaryDisplay().Bounds.Height;
     var tall = new BrowserWindow(new BrowserWindowOptions { Title = "Riftway window test: larger than screen", Width = 300, Height = 200, EnableLargerThanScreen = true });
@@ -8811,6 +8827,19 @@ static class MacInterop
     [System.Runtime.InteropServices.DllImport("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")] internal static extern uint CGMainDisplayID();
     [System.Runtime.InteropServices.DllImport("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")] internal static extern CGRect CGDisplayBounds(uint display);
     [System.Runtime.InteropServices.DllImport("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")] internal static extern byte CGDisplayUsesForceToGray();
+    [System.Runtime.InteropServices.DllImport("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")] internal static extern int CGDisplayIsBuiltin(uint display);
+    [System.Runtime.InteropServices.DllImport("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")] private static extern nint CGDisplayCopyDisplayMode(uint display);
+    [System.Runtime.InteropServices.DllImport("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")] private static extern double CGDisplayModeGetRefreshRate(nint mode);
+    [System.Runtime.InteropServices.DllImport("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")] private static extern void CGDisplayModeRelease(nint mode);
+
+    internal static double MainDisplayModeRefreshRate()
+    {
+        var mode = CGDisplayCopyDisplayMode(CGMainDisplayID());
+        if (mode == 0) return 0;
+        var rate = CGDisplayModeGetRefreshRate(mode);
+        CGDisplayModeRelease(mode);
+        return rate;
+    }
     [System.Runtime.InteropServices.DllImport("/usr/lib/libobjc.A.dylib", EntryPoint = "objc_msgSend")] internal static extern nint Send(nint receiver, nint selector);
     [System.Runtime.InteropServices.DllImport("/usr/lib/libobjc.A.dylib", EntryPoint = "objc_msgSend")] private static extern nint Send(nint receiver, nint selector, nint arg);
     [System.Runtime.InteropServices.DllImport("/usr/lib/libobjc.A.dylib", EntryPoint = "objc_msgSend")] private static extern nint SendString(nint receiver, nint selector, string utf8);

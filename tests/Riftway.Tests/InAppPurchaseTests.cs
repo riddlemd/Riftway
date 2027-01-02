@@ -191,9 +191,11 @@ public sealed class MacStoreKitTests
     public void TheReceiptPathIsTheBundlesReceiptOrNone()
     {
         if (!OperatingSystem.IsMacOS()) return;
-        // The test host is no bundle, so AppKit has no receipt URL for it.
-        if (MacNotifications.HasBundleIdentifier()) Assert.EndsWith("/receipt", MacStoreKit.ReceiptPath());
-        else Assert.Equal("", MacStoreKit.ReceiptPath());
+        // The test host is no bundle directory, so AppKit has no receipt URL for it, though a host with an embedded
+        // Info.plist does have a bundle identifier.
+        var path = MacStoreKit.ReceiptPath();
+        Assert.True(path.Length == 0 || path.EndsWith("/receipt", StringComparison.Ordinal), path);
+        if (!MacNotifications.HasBundleIdentifier()) Assert.Equal("", path);
         _ = MacStoreKit.CanMakePayments();
     }
 }

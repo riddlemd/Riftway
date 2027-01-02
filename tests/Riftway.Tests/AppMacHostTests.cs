@@ -40,8 +40,8 @@ public sealed class AppMacHostTests
         if (!OperatingSystem.IsMacOS()) return;
         Assert.False(RiftwayApp.IsProtocolClient("1bad", null, null));
         Assert.False(RiftwayApp.SetProtocolClient("1bad", null, null));
-        // The test host has no bundle identifier, so nothing can be registered or removed.
-        Assert.Null(MacApp.BundleIdentifier());
+        // The test host is not the https handler (it has no bundle identifier, or only dotnet's own), so there is
+        // nothing to find or remove.
         Assert.False(RiftwayApp.IsProtocolClient("https", null, null));
         Assert.False(RiftwayApp.RemoveProtocolClient("https", null, null));
     }

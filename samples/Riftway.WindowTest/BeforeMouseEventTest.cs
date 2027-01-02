@@ -42,7 +42,9 @@ static class BeforeMouseEventTest
             win.WebContents.SendInputEvent(new MouseInputEvent(MouseInputEventType.MouseDown, 100, 100) { Button = MouseButton.Right });
             await Task.Delay(400);
             var seen = await Seen();
-            check("before-mouse-event: cancelling the left press keeps it from the page, the right press arrives", seen == "mousedown:2", seen);
+            // macOS opens a context menu on the press, so the page hears contextmenu with it; elsewhere it waits for the release.
+            var rightOnly = OperatingSystem.IsMacOS() ? "mousedown:2,contextmenu:2" : "mousedown:2";
+            check("before-mouse-event: cancelling the left press keeps it from the page, the right press arrives", seen == rightOnly, seen);
             await Reset();
             cancel = _ => false;
 
